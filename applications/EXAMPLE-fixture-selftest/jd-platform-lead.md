@@ -4,7 +4,6 @@ title: Platform Lead at Acme Corp (job posting, verbatim)
 fetched: 2024-01-01
 ---
 
-<!-- VERBATIM JD TEXT (synthetic, for the selftest fixture). Do not edit. This file exists so
      scripts/verify_claims.py --selftest can prove R1 catches a quotation that is really the JD's
      own boilerplate, put in a real person's mouth. -->
 

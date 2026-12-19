@@ -40,9 +40,6 @@ hand, but the posting is the primary source, not the site.
 |---|---|---|---|---|
 | [ ] | [ ] | [ ] | [ ] | [ ] |
 
-Example of a filled row (made up, delete it): Acme · Senior Operations Analyst · 5+ years · yes,
-a second posting asks 7+ · the employer's careers page, with the date you read it.
-
 **Two traps to watch for while you do this:**
 - **Don't read the duties bullets to infer level.** Postings for neighboring levels at the same
   employer often reuse nearly identical bullets. The band, and the language about ambiguity and

@@ -24,20 +24,12 @@ around. Edit it freely once you've used it a few times and have your own opinion
 
 ## The four tailoring dials
 
-You have a **fixed reservoir** of real experience (in `04-experience-detail.md`,
-`06-projects-portfolio.md`, `05-skills-competencies.md`) and exactly **four dials** to turn per
-application: never invent new content, only select and reframe what's real:
-
 1. **Emphasis**: which 3-4 bullets, out of everything true, lead the page for this specific JD.
 2. **Vocabulary**: borrowing the JD's own terms for work you genuinely did (not padding with terms
    for work you didn't do).
 3. **Ordering**: which employer/project sits first when you have more than one strong candidate.
 4. **Omission**: real work that doesn't serve this particular application gets left off, not forced
    in. A résumé that tries to be relevant to everyone is compelling to no one.
-
-Worked example of the shape (write your own once you have real applications going through this):
-tailoring for a role that emphasizes "cross-functional leadership" means pulling your most
-collaborative project to the top bullet, not fabricating a leadership title you never held.
 
 ## Cover-letter methodology
 

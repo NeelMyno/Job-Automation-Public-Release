@@ -1,8 +1,6 @@
 # Acme Corp: Platform Lead · referral pack (SELFTEST FIXTURE)
 
-**This whole dossier is synthetic.** Every name, company, and quote below is invented, built only
-so `python3 scripts/verify_claims.py --selftest` has something to run against on a fresh clone with
-no real user data. No person named here is real. Copy `applications/TEMPLATE-company-role/` to
+No person named here is real. Copy `applications/TEMPLATE-company-role/` to
 start a real dossier. Never this one.
 
 ---

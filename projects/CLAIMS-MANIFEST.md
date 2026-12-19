@@ -2,8 +2,8 @@
 
 **Machine-read by `scripts/verify_claims.py` R10 (LINK-CLAIM).** For each case study or work sample you publish
 on your own portfolio, a claim placed next to its link must be true ABOUT THAT LINK, not just true
-about your career in general. A career-true claim next to a link that shows none of it is still a
-false claim about the link. R10 exists to catch exactly that gap before it reaches a real reader.
+about your career in general.
+R10 exists to catch exactly that gap before it reaches a real reader.
 
 **`domain:`** below is your own portfolio's domain, read at runtime by `verify_claims.py`. Nothing
 in the script hardcodes a domain. Replace the placeholder with your real one. If this line is

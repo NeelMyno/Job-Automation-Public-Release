@@ -9,7 +9,6 @@ Read [the canonical outreach workflow](../../../.claude/commands/outreach.md) an
 
 Codex mappings:
 
-- Run `scripts/outreach_queue.py`; never invent or maintain a second queue.
 - When the canonical workflow calls for research agents, use Codex collaboration agents in bounded batches within the current concurrency limit. Each gets one dossier, `CLAUDE.md` section 0.1, explicit writable paths, and a deny-list on everything outside its own dossier. This skill explicitly authorizes that bounded research fan-out when `$outreach` is invoked.
 - Research public current facts with web access and store the exact fetched sources required by the dossier. Do not automate a social platform, read acceptance state, or send any message.
 - Drafting may run in bounded writing agents, one per dossier, each writing only that dossier's `referrals.md` and returning its gate exits; the main thread keeps the queue, holds and handover and re-runs the gates. Voice is judged per `knowledge-base/17-writing.md` by a fresh read-aloud reviewer.

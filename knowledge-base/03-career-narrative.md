@@ -3,8 +3,8 @@ This file isn't one of the four required (★) files in INDEX.md, but skip it an
 outreach note, and interview answer this engine writes will come out competent and generic instead of
 like you. It feeds the story and the raw material, not facts: the facts live in 04-experience-detail.md and
 07-master-resume.md. How the writing sounds is owned by knowledge-base/17-writing.md; this file is
-the true story it draws on. When a specific true detail is missing, that's a reason to write it down
-here, never to invent it. Delete each comment block below as you fill in the section above it.
+the true story it draws on.
+Delete each comment block below as you fill in the section above it.
 -->
 
 # Career Narrative
@@ -43,8 +43,7 @@ one line short enough to stand alone as a pull-quote.
 
 <!--
 One reusable anecdote, specific enough that nobody else could tell it: the real moment that explains
-why you do this work. This has to come from you. An agent must never invent a memory, a mentor, or a
-turning-point detail to make copy sound more human: a fabricated anecdote on a real profile is a lie,
+why you do this work. This has to come from you.
 not a writing technique (CLAUDE.md §0.1: a vague line gets fixed with a real detail, never a
 manufactured one). If you don't have one ready, leave this blank rather than let an agent draft a
 placeholder and hope you don't notice it's fiction.

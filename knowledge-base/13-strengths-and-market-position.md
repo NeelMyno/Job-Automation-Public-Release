@@ -20,7 +20,7 @@ flattering list; it's the small number of claims that survive you actively tryin
    scale, domain knowledge, or whatever comes to mind. Don't filter yet.
 2. **For each one, grade it:** Real? / Rare? / Would someone pay specifically for this combination?
    (the table below).
-3. **Cut anything that doesn't survive.** Not real: it's a lie, cut it. Real but common: it's a
+3. **Cut anything that doesn't survive.** Real but common: it's a
    baseline expectation, not a differentiator. Real and rare but nobody would pay for the specific
    combination: it's a hobby, not a positioning asset.
 4. **Name the ONE thing that's genuinely rare** about your specific combination of skills and

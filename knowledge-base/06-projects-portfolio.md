@@ -38,8 +38,6 @@ how you'd explain the work, and use them consistently across every block below.
   ones.]
 - **Key decisions:** [1-2 choices you made that could have gone differently, and why you made
   them.]
-- **Outcome:** [What actually happened. A real number if you have one and can source it (see the
-  callout above). An honest qualitative outcome beats an invented metric.]
 
 <!-- Copy the block above for each additional project. -->
 

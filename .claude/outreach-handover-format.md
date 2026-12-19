@@ -74,7 +74,7 @@ message by hand.
     ```
 
 **Two markers, recorded in the person's block in `referrals.md`:**
-- `Req: none on posting`: the posting has no req or job ID. Never invent one.
+- `Req: none on posting`: the posting has no req or job ID.
 - A `Profile:` line with any other profile or staff-page URL, or `Profile: none found (where you
   looked)`: this person has no LinkedIn on record. They get no connection note and no InMail
   verdict, and their block in the handover says "No LinkedIn on record" and how the message goes

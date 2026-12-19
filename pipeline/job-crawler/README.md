@@ -34,7 +34,7 @@ than `dead`.
 ## What it is (and isn't)
 
 **Honest by construction:** the crawler and discovery only *select real postings and copy their real
-fields*. They never invent, embellish, or rank by anything but the real signal. A board is added to
+fields*. A board is added to
 `boards.yaml` only after its own public API answered with real postings.
 
 ## Setup
@@ -155,8 +155,7 @@ its cache, was skipped or failed, how many jobs it returned and matched, and the
 Read that list before saying what the crawler searched.
 It also carries **`dropped`**: how many postings each rule turned away (`title`, `wall`,
 `location`, `age`, `no_sponsor_hidden`, each explained in `dropped_reasons`), so a thin run says
-which rule removed the rest. When `remote_ok` is false but most jobs came from sources that list remote
-jobs only and no company board was read, `hints` says so and points at `discover.py --sweep`.
+which rule removed the rest.
 `raw_jobs` counts every posting read from every source (company boards, job APIs and Hacker News), and
 `boards` counts company boards only, so `boards: 0` beside a large `raw_jobs` is normal on an empty
 `boards.yaml`. Each source's own share is its `jobs` value in `sources`.

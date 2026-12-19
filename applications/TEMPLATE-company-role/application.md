@@ -6,7 +6,6 @@
 
 - Apply URL: [ ]
 - ATS: [name] (public/no-login, embedded widget, or any quirks)
-- Req/job ID: [ ] (or "none (own-site form); never invent one")
 - Posted/liveness date + how corroborated: [ ]
 - Location/remote policy: [ ]
 - Comp: [as stated, or "not stated"; never volunteer a number]

@@ -2,7 +2,7 @@
 
 <!--
 Grounding rule: every person/quote here traces to a stored source in sources/. An empty slot is a
-correct, honest answer. Never guess or invent a person. Default send order: connection request
+correct, honest answer. Default send order: connection request
 first (the free channel), then the DM once accepted (or immediately if already connected).
 -->
 
@@ -11,8 +11,6 @@ first (the free channel), then the DM once accepted (or immediately if already c
 ### 1 · [Name], [Role] at [Company]
 
 Profile: [linkedin.com/in/... URL, another profile or staff-page URL, or "none found" and where you looked] · why them: [one line]
-
-Req: [the req or job ID, or "none on posting"; never invent one]
 
 **Connection note** ([char count], under 300):
 ```

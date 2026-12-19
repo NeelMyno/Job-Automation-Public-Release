@@ -1,6 +1,6 @@
 # Acme Corp: Platform Lead · application record (SELFTEST FIXTURE)
 
-Synthetic. Not a real application. Exercises `application.md`'s form-answer sweep in
+Exercises `application.md`'s form-answer sweep in
 `python3 scripts/verify_claims.py --selftest`.
 
 ## Form answers

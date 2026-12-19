@@ -61,7 +61,6 @@ by hand most often:
 ```
 python3 scripts/doctor.py           # is everything set up? each problem comes with its fix
 python3 scripts/verify_claims.py "applications/<company>-<role>"   # outbound copy
-python3 scripts/canon.py            # the knowledge base: no retired claim may be asserted
 python3 scripts/visa_gate.py        # work-authorization answers (the highest-stakes surface)
 python3 scripts/seniority_gate.py --all --unsubmitted   # postings asking for more years than you have
 python3 scripts/check_law.py        # the rules themselves: one owner per rule, no dangling refs

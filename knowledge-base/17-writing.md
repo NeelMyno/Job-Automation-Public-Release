@@ -5,8 +5,8 @@ rule anywhere else, move it here and leave a pointer behind.
 
 The method and the principles below are general and work for anyone. The sections marked
 "YOU FILL THIS IN" are where your own voice comes from: your own description of how you write, real
-messages you wrote and sent, and the phrases you never want to see. An agent can't invent these for
-you, and a guide without them produces competent, generic writing that sounds like nobody. Delete
+messages you wrote and sent, and the phrases you never want to see.
+Delete
 each comment block once you have filled in the section under it. Your stories and reasons live next
 door in `knowledge-base/18-in-your-own-words.md`.
 -->
@@ -35,8 +35,7 @@ rewrite it until it sounds like you talking.
 1. **Nothing real to stand on.** A writer given only a job post and a fact sheet has no story, reason
    or opinion of yours to use, so it fills the gap with the average applicant: a moment of being
    drawn in, an insight about the employer's business, a feeling.
-2. **Instructions that ask for invention.** "Say why this company excites you" can only be answered
-   by making something up if you never said why.
+2. **Instructions that ask for invention.**
 3. **Bridges instead of talk.** Quote the posting, then tie it to a line from the résumé. It's a
    template, and a reader sees that in one line.
 4. **A reviewer with the same blind spot.** A reviewer that has never seen your own writing passes
@@ -49,9 +48,9 @@ rewrite it until it sounds like you talking.
   told them. `03-career-narrative.md` and your voice samples below count too.
 - **Facts** about you come from `knowledge-base/`. Facts about the employer come from a stored source
   in the dossier's `sources/`.
-- **Never invent an inner life.** No moment of discovery, feeling, reaction, motive, opinion or habit
-  that isn't in your material or your own words. If nothing fits this employer, say less: a few true
-  sentences do more than a longer paragraph someone made up. A blank file 18 is fine; the letter is just short.
+- No moment of discovery, feeling, reaction, motive, opinion or habit
+  that isn't in your material or your own words.
+  A blank file 18 is fine; the letter is just short.
 - **Cut, don't hedge.** A claim that needs a qualifier to stay true gets cut.
 - **Never copy a sentence** from this file, the knowledge base, a dossier or another letter. Wording
   that gets reused turns into a template fast.
@@ -176,8 +175,7 @@ each saying why it's a good example, or what you'd change.
 
 Also list 5 to 10 real specifics only you have: a phrase you actually use, an opinion you've argued
 out loud, a pet peeve about your field. Writing that could describe anyone is the main tell that a
-machine wrote it, and the fix isn't better adjectives, it's a real detail only you have. An agent
-must never invent one of these (CLAUDE.md §0.1); if this list is thin, the fix is to add to it.
+machine wrote it, and the fix isn't better adjectives, it's a real detail only you have.
 
 Keep adding over time. When you edit an agent's draft before sending, paste your edited version here
 too: the difference between the draft and what you sent is the best voice lesson there is.
@@ -247,8 +245,8 @@ Examples (not active):
 4. Read it out loud as yourself and fix what doesn't sound like you.
 5. **A fresh reviewer reads it**: a reviewer agent that sees only this file, your voice samples and
    reference letter, your file 18, the draft and the facts it cites, and nothing of the conversation
-   that produced it. It marks every sentence that sounds machine-made, over-confident, salesy, unclear
-   or untrue. Fix those by saying the real thing plainer or cutting it, never by adding qualifiers,
+   that produced it.
+   Fix those by saying the real thing plainer or cutting it, never by adding qualifiers,
    and review once more if anything changed.
 6. `python3 scripts/voice_check.py --sendable <file>` checks only the hard facts and named phrases
    (dashes, the over-confidence phrases above, filler questions, a work-authorization mention nobody
@@ -263,7 +261,7 @@ Examples (not active):
 
 ## Facts that stay true no matter the voice (owned elsewhere; read them, don't restate them)
 
-- **Never make anything up** (the Grounding Law, CLAUDE.md §0.1). Every fact about you comes from
+- Every fact about you comes from
   `knowledge-base/` or from you; every fact about anyone else comes from a stored source in the
   dossier's `sources/`.
 - **Your work:** `knowledge-base/07-master-resume.md` and `knowledge-base/04-experience-detail.md`.

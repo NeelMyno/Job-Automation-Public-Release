@@ -10,7 +10,7 @@ the manual version of the same path; this command replaces it for anyone who wou
 
 ## The walls (they hold for the whole command)
 
-1. **Nothing invented.** `CLAUDE.md` §0.1 (the Grounding Law) and §5 apply to every line you write.
+1. `CLAUDE.md` §0.1 (the Grounding Law) and §5 apply to every line you write.
    Every fact goes in from one of two sources: the user's résumé, or the user's own words in this
    chat. If the résumé does not say it and the user has not said it, the field stays empty (or keeps
    its template text) and you list it as open. Never fill a gap with a plausible guess: no guessed
@@ -103,8 +103,8 @@ Once they confirm, set two values in `scripts/config.py` (every other value ther
   `home_metros` or `none`) and `home_metros` (the place names that count, including any city they
   would relocate to). For example "remote, or on-site in Denver, no relocation" is
   `remote_ok: true`, `onsite_ok: home_metros`, `home_metros: ["denver"]`; "remote only" is
-  `onsite_ok: none`. The file's comments are the full reference; never invent a key the crawler does
-  not read. Anything they did not say stays at the file's default and goes in the hand-over list.
+  `onsite_ok: none`.
+  Anything they did not say stays at the file's default and goes in the hand-over list.
 - Find job boards. `discover.py` is the tool; run `python3 pipeline/job-crawler/discover.py --help`
   once to confirm its flags. Tell the user first, in one line, that the first sweep is the slowest
   step of setup and may take a while. Then run both paths, every time, not one as a fallback for the

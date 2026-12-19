@@ -1,6 +1,6 @@
 # Pre-send research audit (SELFTEST FIXTURE)
 
-All six items below are genuinely satisfied for this synthetic fixture. See `sources/` for the
+See `sources/` for the
 one stored source this fixture actually uses, and `jd-platform-lead.md` for the posting.
 
 - [x] FULL-TEXT: the primary posting's full text is stored (jd-*.md) and was read

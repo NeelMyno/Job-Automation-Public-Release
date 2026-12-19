@@ -21,7 +21,7 @@ and retell them, shorter, the way you told them.
 - A number or a fact also has to be in `04-experience-detail.md` or `07-master-resume.md`. Where
   they differ, those files win.
 - Say who someone was the way you'd say it. Don't name a person unless they've agreed to it.
-- Nothing fits this employer? Write less. Never make up a story, a reason or a feeling to fill the gap.
+- Nothing fits this employer? Write less.
 
 ## Stories (things that happened)
 

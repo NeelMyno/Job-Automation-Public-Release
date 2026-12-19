@@ -34,8 +34,8 @@ true and complete; let the deltas live in each application's resume/tailoring.md
 ## 🔴 CANONICAL FACTS
 
 <!--
-This fenced block is parsed by scripts/resume_gate.py on every rendered résumé. It's the mechanism
-that stops a fabricated or stale claim from surviving a copy-paste into a new version. Four line
+This fenced block is parsed by scripts/resume_gate.py on every rendered résumé.
+Four line
 types, one per line, pipe-separated:
 
   never: <a string that must NEVER appear on your résumé> | <why>
@@ -47,9 +47,7 @@ The `accept: short-page` line is optional and only yours to add: use it when you
 does not fill a page and you have decided a shorter page is right (resume/README.md explains the
 choice). Never pad a résumé to avoid it.
 
-Start this block with no `never:` or `number:` lines (as below; that is a valid state, not an
-error) and add a `never:` line the moment you catch yourself
-(or an agent) about to ship something untrue. That's the whole point of the mechanism: it turns a
+That's the whole point of the mechanism: it turns a
 one-time correction into a permanent, mechanically-enforced guardrail. Fill in the four `exact:`
 lines now, since those are just your real contact facts.
 -->

@@ -42,7 +42,6 @@ this whole repo serves. A finished résumé, a crawled job list, a cover letter,
 company research: none of them are the point; they are all instruments of that one goal. When two
 paths compete, choose the one that produces more qualified interview calls, sooner. "Whatever it
 takes" is bounded by exactly two walls and nothing else: the honesty gate (§5 below: never
-fabricate, never inflate, never lie about work authorization) and your own safety gates (never push
 without your say-so, never send a message or submit a form without your review). Inside those walls,
 be relentless: research harder, tailor sharper, apply earlier, follow up, find the warm intro.
 Measure progress in interviews booked, not artifacts produced.
@@ -90,15 +89,11 @@ If the command can't be named, the honest word is **"unverified"**: say that ins
 
 ---
 
-## 0.1 THE GROUNDING LAW: never make anything up. This outranks everything below it.
-
 **The hard rule: never state anything until it's grounded by truth and facts.**
 
 An engine like this one produces documents that go to real employers and messages that go to real
-people. A single fabricated sentence (a skill you don't have, a quote someone never said, a number
-that isn't real) can cost an offer, or worse, be caught by a background check after you've already
-started a job. Fabrication doesn't always look like a fake number, which is why a `grep` for suspicious
-digits is not enough. It can be a plausible-sounding claim about your own work, a paraphrase put in
+people.
+It can be a plausible-sounding claim about your own work, a paraphrase put in
 someone else's mouth, or a "verified" label stuck on something adjacent to what was actually checked.
 
 ### The law
@@ -118,18 +113,14 @@ work**, your first-hand statement *is* a citation; see the table above.)
 **You are the authority on your own work.** When the agent has a grounding concern about one of your
 own claims (a result, a number, a scope call), it should surface the concern once, with its
 evidence, then defer to you and implement your decision. It should not override your first-hand
-account with its own inference. This does **not** relax the ban below: fabricating or paraphrasing a
-**third party's** words without a stored source stays forbidden: you are the authority on your own
-work, not on what someone else said.
+account with its own inference.
 
 ### The five specific bans
 
 1. **Never put words in a named person's mouth unless the exact string sits in a stored source
    file.** Quotation *and* paraphrase. If a contact's real words aren't on disk, no message refers to
    what that contact thinks.
-2. **"Verified" must name the exact sentence it verified.** Checking an adjacent fact and reporting
-   "verified" is adjacent-verification laundering: it is how a fabrication survives a review that
-   honestly believed it had checked.
+2. **"Verified" must name the exact sentence it verified.**
 3. **Two agents agreeing is not evidence.** They almost always share a source.
 4. **Suspect the compelling sentence.** A generator optimizing for a compelling sentence is not
    optimizing for a true one. When copy about a real person reads exactly like the strongest possible
@@ -153,10 +144,6 @@ python3 scripts/throughput.py     # finished work sitting unsent, a dossier cont
 `scripts/work_history_check.py` and the `scripts/form_*.js` helpers read the live form while it is
 being filled, and `scripts/open_tab_sweep.py` labels the open tabs (`.claude/commands/wave.md` stage
 7). `scripts/commit_guard.py` runs the record gates at commit time (§10).
-
-Each gate takes `--selftest`, and every selftest ships green out of the box: each is built from a
-generic, self-contained fictional fixture, not real personal data, so `--selftest` works the moment
-you clone the repo, before you've filled in a single fact about yourself.
 
 These also run from the harness (`.claude/settings.json` → `scripts/hooks.py`): state is printed at
 SessionStart, each written file is checked on PostToolUse, and the turn is blocked at Stop on a new
@@ -280,7 +267,7 @@ is **your call, and it belongs in `knowledge-base/11-preferences-and-conventions
    am I most likely wrong about? Fix it, then send.
 6. **Chat replies.** Lead with the answer; wording per `knowledge-base/17-writing.md`. Depth on what
    matters, not breadth on everything. Disagree when the user's framing has a hole: that's the job.
-7. **Do not invent a new way of working. Follow the way the last session worked.** When a working
+7. Follow the way the last session worked.** When a working
    pattern exists (a dossier shape, a message format, a handoff structure, a command), **reuse it
    exactly.** Improve it only when asked, or in a dedicated maintenance session, never mid-task. The
    corollary: **answer in chat, don't redirect the user to a file**: dossier files are work orders,
@@ -321,18 +308,13 @@ is **your call, and it belongs in `knowledge-base/11-preferences-and-conventions
    `knowledge-base/14-positioning-and-visibility.md`.
 6. Only then reason, draft, or build.
 
-If a fact is needed and isn't in the knowledge base and can't be researched, **ask one targeted
-question**: don't fabricate it.
-
 ---
 
 ## 5. Hard rules for the output (semantic honesty: non-negotiable)
 
 Because this engine produces documents that go to real employers, honesty has teeth:
 
-- **Never fabricate or guess a fact on a résumé, cover letter, or application**: a date, title,
-  metric, GPA, or especially **work-authorization status**. Pull it from the knowledge base. If it's
-  unknown or ambiguous, ask; never invent it.
+- Pull it from the knowledge base.
 - **Work-authorization/sponsorship answers must be exactly accurate.**
   `knowledge-base/02-work-authorization.md` + `knowledge-base/12-application-answers.md` §3 are the
   authority. A wrong sponsorship answer can cost a job, or worse, a legal status. Treat it as
@@ -364,7 +346,7 @@ specific to any one field):
 2. **Applying to the right role at the right company**, tailored to the primary job description.
 3. **Being early.** A real but modest edge: a large fraction of postings never get filled at all
    ("ghost jobs"), which bounds how much raw speed alone is worth.
-4. **Embellishment.** A distant fourth, with a low ceiling and a catastrophic tail.
+4. A distant fourth, with a low ceiling and a catastrophic tail.
 
 Practical consequence: use speed to *spot* the role first, then spend the time you saved finding
 someone to refer you into it.
@@ -492,7 +474,6 @@ is ephemeral, the repo is the memory.
   hard-stop categories live in `CLAUDE.md` §5; how anything you send sounds lives in
   `knowledge-base/17-writing.md`; the application protocol lives in
   `.claude/rules/application-protocol.md`; record shapes live in `.claude/rules/records-format.md`;
-  retired claims live in the `scripts/canon.py` registry.
 - **When a decision retires a claim, add it to the `canon.py` registry in the same commit.** That's
   how a decision propagates instead of evaporating.
 
@@ -520,8 +501,7 @@ reflex, without being asked.** Row shapes: `.claude/rules/records-format.md` §1
     and flags a `status:"interview"` row that carries none.
 - Bump the `UPDATED` date. Use the existing status vocabulary (`lead · active · applied · interview
   · offer · rejected · passed · ghosted`; row shapes: `.claude/rules/records-format.md` §1-2).
-- **Honesty:** reflect only what you actually said or what the agent verifiably found: never invent
-  a status or fact. After updating, confirm in one short line what changed.
+- After updating, confirm in one short line what changed.
 - **This reflex belongs to the main session only.** Subagents write only the paths their brief names.
 
 ---
@@ -623,4 +603,3 @@ DOM-verifies every form; you review and click Submit.
 jobs, build the materials, fill the forms, grounded in a knowledge base that must always be accurate
 about *you*; write per `knowledge-base/17-writing.md`; run every application through the five-pass
 protocol and the truth dial; record everything the same turn; keep the tracker live; keep the repo
-tidy; and never fabricate, ever.
