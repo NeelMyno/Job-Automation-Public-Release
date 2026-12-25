@@ -169,6 +169,7 @@ job. It is mandatory in every bundle (§13.3).
   summary; no dossier → build it first, §13.3) · `knowledge-base/07` (every claim's source of
   truth) · `knowledge-base/08` → "Cover-letter methodology" (the facts and structure a note must get
   right) · `knowledge-base/17-writing.md` (how it sounds) · `knowledge-base/18-in-your-own-words.md`
+  (the real stories and reasons a letter is built from; it may be blank, and then put nothing
   in its place) · the template
   `applications/TEMPLATE-company-role/cover-letter/cover-note.md`.
 - **Write it per `knowledge-base/17-writing.md`**, the only owner of how it sounds. Its gate is a
@@ -294,7 +295,8 @@ on. Never respond to a refusing gate by handing the user the form to fill.
    asked again.
    **Read the label before writing.** A why-THEM question gets an answer about the company and why you
    want to be there, never a recital of your work (§5.1a); only a why-YOU question gets your work
-   (§5.1b).
+   (§5.1b). Every free-text answer is built from `knowledge-base/18-in-your-own-words.md` and your
+   other real records, and written per `knowledge-base/17-writing.md`.
    Before filling: `python3 scripts/why_check.py applications/<dossier>` and
    `python3 scripts/slop_check.py applications/<dossier>`. Exit 1 = fix the answer. Exit 3 from
    why_check = nothing to compare yet, which is never a pass: carry on, and item 7 reads what is on the

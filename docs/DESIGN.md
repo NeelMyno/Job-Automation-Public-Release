@@ -54,6 +54,9 @@ that:
 5. **No column whose value is identical on most rows.** If a signal is rare, put it in the drawer, not
    a column that reads the same thing on 90% of rows.
 
+Corollaries: numeric columns right-aligned + tabular · a missing value renders as an em-dash glyph,
+never a zero · sticky header · hairline rows, never zebra.
+
 ## Motion: frequency-gated
 
 A tracker you look at often deserves speed over animation: everything instant, including row

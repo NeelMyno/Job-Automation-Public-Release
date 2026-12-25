@@ -179,7 +179,8 @@ why. `pipeline/job-crawler/README.md` has the full detail.
 - `knowledge-base/08-application-playbook.md`: ships filled in already; read it, don't skip it.
 - `knowledge-base/10-tooling-stack.md`: ships mostly filled in; add anything extra you use.
 - `knowledge-base/13-` to `16-`: advanced, useful once the basics work.
-- `knowledge-base/18-in-your-own-words.md`: your own stories and reasons, in your own words.
+- `knowledge-base/18-in-your-own-words.md`: your own stories and reasons, in your own words. Letters
+  and "why us" answers are built from it; while it's blank they stay short.
 - `scripts/config.py`: optional settings (your time zone, follow-up pacing, years of experience for
   the seniority check, how long a silent company waits before it is marked ghosted, extra sites the
   account guard should block). Every value has a safe default.
@@ -211,6 +212,7 @@ python3 scripts/hooks.py --session-start
 for f in scripts/*.py; do python3 "$f" --selftest >/dev/null 2>&1 && echo "ok   $f" || echo "FAIL $f"; done
 (cd pipeline/job-crawler && for t in test_*.py; do python3 "$t"; done; for s in config_files discover locations sources titles; do python3 "$s.py" --selftest; done)
 ```
+Every selftest passes on a fresh clone, before you've written a single real fact about yourself.
 A failure on a completely fresh clone is a bug in the
 repo, not something wrong with your setup.
 

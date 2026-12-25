@@ -4,6 +4,7 @@
 source: [apply URL]
 fetched: [YYYY-MM-DD, how (e.g. "fetched live via browser")]
 ats: [Greenhouse / Ashby / Lever / other]
+req id: [exact id, or "none" for an own-site form]
 title (verbatim): [exact title as printed]
 location: [as printed]
 type: [FT/PT/Contract]

@@ -24,6 +24,10 @@ around. Edit it freely once you've used it a few times and have your own opinion
 
 ## The four tailoring dials
 
+You have a **fixed reservoir** of real experience (in `04-experience-detail.md`,
+`06-projects-portfolio.md`, `05-skills-competencies.md`) and exactly **four dials** to turn per
+application: only select and reframe what's real:
+
 1. **Emphasis**: which 3-4 bullets, out of everything true, lead the page for this specific JD.
 2. **Vocabulary**: borrowing the JD's own terms for work you genuinely did (not padding with terms
    for work you didn't do).

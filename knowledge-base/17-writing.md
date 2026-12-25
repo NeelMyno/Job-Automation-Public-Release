@@ -35,7 +35,8 @@ rewrite it until it sounds like you talking.
 1. **Nothing real to stand on.** A writer given only a job post and a fact sheet has no story, reason
    or opinion of yours to use, so it fills the gap with the average applicant: a moment of being
    drawn in, an insight about the employer's business, a feeling.
-2. **Instructions that ask for invention.**
+2. **Instructions with no answer on record.** "Say why this company excites you" cannot be
+   answered from facts alone if you never said why.
 3. **Bridges instead of talk.** Quote the posting, then tie it to a line from the résumé. It's a
    template, and a reader sees that in one line.
 4. **A reviewer with the same blind spot.** A reviewer that has never seen your own writing passes
@@ -48,9 +49,9 @@ rewrite it until it sounds like you talking.
   told them. `03-career-narrative.md` and your voice samples below count too.
 - **Facts** about you come from `knowledge-base/`. Facts about the employer come from a stored source
   in the dossier's `sources/`.
-- No moment of discovery, feeling, reaction, motive, opinion or habit
-  that isn't in your material or your own words.
-  A blank file 18 is fine; the letter is just short.
+- **No unrecorded inner life.** No moment of discovery, feeling, reaction, motive, opinion or habit
+  that isn't in your material or your own words. If nothing fits this employer, say less. A blank
+  file 18 is fine; the letter is just short.
 - **Cut, don't hedge.** A claim that needs a qualifier to stay true gets cut.
 - **Never copy a sentence** from this file, the knowledge base, a dossier or another letter. Wording
   that gets reused turns into a template fast.
@@ -245,8 +246,8 @@ Examples (not active):
 4. Read it out loud as yourself and fix what doesn't sound like you.
 5. **A fresh reviewer reads it**: a reviewer agent that sees only this file, your voice samples and
    reference letter, your file 18, the draft and the facts it cites, and nothing of the conversation
-   that produced it.
-   Fix those by saying the real thing plainer or cutting it, never by adding qualifiers,
+   that produced it. It marks every sentence that sounds machine-made, over-confident, salesy, unclear
+   or untrue. Fix those by saying the real thing plainer or cutting it, never by adding qualifiers,
    and review once more if anything changed.
 6. `python3 scripts/voice_check.py --sendable <file>` checks only the hard facts and named phrases
    (dashes, the over-confidence phrases above, filler questions, a work-authorization mention nobody
@@ -261,7 +262,7 @@ Examples (not active):
 
 ## Facts that stay true no matter the voice (owned elsewhere; read them, don't restate them)
 
-- Every fact about you comes from
+- **The Grounding Law (CLAUDE.md §0.1):** every fact about you comes from
   `knowledge-base/` or from you; every fact about anyone else comes from a stored source in the
   dossier's `sources/`.
 - **Your work:** `knowledge-base/07-master-resume.md` and `knowledge-base/04-experience-detail.md`.

@@ -12,6 +12,8 @@ first (the free channel), then the DM once accepted (or immediately if already c
 
 Profile: [linkedin.com/in/... URL, another profile or staff-page URL, or "none found" and where you looked] · why them: [one line]
 
+Req: [the req or job ID, or "none on posting"]
+
 **Connection note** ([char count], under 300):
 ```
 [under ~300 chars, one paragraph]

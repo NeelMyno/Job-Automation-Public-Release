@@ -32,6 +32,7 @@ that waits on your decision.
    bullet, or a layout tweak) is your content call, not the gate's. Without this, an honest master
    résumé that runs one line short reads red, and every batch stops to ask about a cosmetic gap.
    **Further below the floor is an OPEN ITEM (exit 3), not a failure.** A real résumé can be short
+   because the history behind it is short, and padding it with anything untrue is never the fix.
    The gate names three honest options: add real material you left out, adjust the layout within
    readable limits, or record your decision in the ```canonical-facts``` block of
    `knowledge-base/07-master-resume.md` as `accept: short-page | <lowest fill % you accept> | <why>`.

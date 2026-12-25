@@ -44,8 +44,7 @@ one line short enough to stand alone as a pull-quote.
 <!--
 One reusable anecdote, specific enough that nobody else could tell it: the real moment that explains
 why you do this work. This has to come from you.
-not a writing technique (CLAUDE.md §0.1: a vague line gets fixed with a real detail, never a
-manufactured one). If you don't have one ready, leave this blank rather than let an agent draft a
+(CLAUDE.md §0.1: a vague line gets fixed with a real detail, never a manufactured one.) If you don't have one ready, leave this blank rather than let an agent draft a
 placeholder and hope you don't notice it's fiction.
 -->
 

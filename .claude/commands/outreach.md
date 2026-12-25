@@ -82,7 +82,8 @@ queue, the holds and the handover, and re-runs the step-6 gates on every returne
 - **Both messages, every person:** connection note under 300 chars + DM headed `Use InMail:
   YES/NO` with the one-line reason (balance from the InMail ledger if you track one). 1st-degree
   contacts: DM only.
-- A posting with
+- **Shape:** paragraphed to the reference shape in `.claude/outreach-handover-format.md`; **every
+  referenced opening carries its exact title + req ID** copied from the posting. A posting with
   no ID gets a `Req: none on posting` line in that person's block. A person with no LinkedIn gets a
   `Profile:` line with another profile or staff-page URL, or `Profile: none found (where you
   looked)`: no connection note or InMail verdict for them, and the handover names the gap. Find
@@ -92,6 +93,8 @@ queue, the holds and the handover, and re-runs the step-6 gates on every returne
   step, and its lengths for a first cold message and a first reply). Build from
   `knowledge-base/18-in-your-own-words.md` where it has something that fits; blank is fine, just say
   less. **The card rule** (§13.2): name cards-in/cards-out in the dossier.
+- **Volume:** 5-8 verified-real people per company where they exist; an empty slot is a correct
+  answer.
 - **Facts current:** tenure math and every biographical number comes from `knowledge-base/07` at
   draft time, not from a frozen earlier draft.
 - All copy is written INTO the dossier's `referrals.md` (`## The messages` → `### Person` blocks,

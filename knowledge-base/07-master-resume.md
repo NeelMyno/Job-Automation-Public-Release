@@ -47,7 +47,9 @@ The `accept: short-page` line is optional and only yours to add: use it when you
 does not fill a page and you have decided a shorter page is right (resume/README.md explains the
 choice). Never pad a résumé to avoid it.
 
-That's the whole point of the mechanism: it turns a
+Start this block with no `never:` or `number:` lines (as below; that is a valid state, not an
+error) and add a `never:` line the moment you catch yourself
+(or an agent) about to ship something untrue. That's the whole point of the mechanism: it turns a
 one-time correction into a permanent, mechanically-enforced guardrail. Fill in the four `exact:`
 lines now, since those are just your real contact facts.
 -->

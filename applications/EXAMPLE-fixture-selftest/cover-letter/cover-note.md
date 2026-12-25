@@ -1,6 +1,6 @@
 # Acme Corp, Platform Lead · cover note (SELFTEST FIXTURE)
 
-**Status: FIXTURE. Built only so
+**Status: FIXTURE. Not a real cover letter.** Built only so
 `python3 scripts/verify_claims.py --selftest` has real sendable copy to sweep on a fresh clone
 with no real user data.
 
@@ -23,4 +23,7 @@ Thanks,
 ---
 
 ## Deliberately NOT said
+
+- No metrics beyond what is stated above.
+- No visa or work-authorization claim of any kind (this is a fixture, not a real dossier).
 

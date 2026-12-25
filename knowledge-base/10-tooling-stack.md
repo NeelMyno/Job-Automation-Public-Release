@@ -64,7 +64,8 @@ after the restart. `weasyprint` renders your résumé and cover letter to PDF (`
 ## Optional: deepens research if you add it
 
 Everything below is an option, not a requirement; the crawler and the tailoring engine both work
-with none of it.
+with none of it. Add a row only once you've actually installed and configured the thing; an entry
+here that isn't real yet belongs in "Considered & deferred," not this table.
 
 | Stage | Tool | Why you'd add it | Auth needed |
 |---|---|---|---|
