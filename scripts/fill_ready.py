@@ -934,7 +934,7 @@ def pre(
 
 STRONG_LABEL = re.compile(
     r"^\s*start date end date delete\s*$|work history|position description|job description|role description|"
-    r"responsibilit|\bduties\b|describe (your|the) (role|position|work|job)",
+    r"responsibilit|\bduties\b|describe (your|the) (role|position|job|work)(?=\s*(?:$|[.,:;?*(]|at\b|for\b|in\s+(?:this|that|the)\s+(?:role|position|job)|there\b|here\b|history|experience|you\b))",
     re.I,
 )
 BARE_LABEL = re.compile(r"^\s*description\s*\*?\s*$", re.I)
@@ -1080,7 +1080,10 @@ def judge(value: str, roles: list[dict], strong: bool = True) -> tuple[str, str]
     )
 
 
-def is_desc_label(label: str) -> bool:
+def is_desc_label(label: str, kind: str = "text") -> bool:
+    """A box for one job's description: typed text, never a question of its own ("Can you perform the duties of this job?")."""
+    if kind in PICKS or re.match(r"\W*(?:" + CLOSED_Q.pattern + r"|(?:how|why|which|who|when|where)\b)", label or "", re.I):
+        return False
     strong = bool(STRONG_LABEL.search(label or ""))
     bare = bool(BARE_LABEL.search(label or ""))
     return (strong or bare) and not re.search(r"summary", label or "", re.I) and len(label or "") <= 120
@@ -1147,6 +1150,9 @@ def check_visa(fields: list[tuple[str, str, str]], cfg: dict | None = None, kb12
     out, notes = [], []
     for label, value, kind in fields:
         cls = vg.classify(label)
+        picked = kind in ("select", "radio", "combo", "yesno", "checkbox")
+        if cls is None and picked and (value or "").strip().lower() not in ("checked", "unchecked") and vg._on_topic(value or ""):
+            cls = (vg.Q_UNSURE, False)  # "Which of these describes you?" answered with a sentence about the right to work
         if cls is None:
             continue
         if cfg is None:
@@ -1264,11 +1270,28 @@ def _kb12_section5c_rules(kb12_path: Path = KB12) -> list[tuple[str, str]]:
     return out
 
 
+# Three standing answers forms word in many ways: the label and the KB-12 row are compared by what they ask.
+_ADULT = re.compile(r"\b(?:at least|over|older than|minimum(?: age)?(?: of)?)\b\D{0,20}\b(18|21)\b|\b(18|21)\b\D{0,20}\b(?:or|and) (?:older|over|above)\b", re.I)
+_WILLING = re.compile(r"\b(?:willing|able|open|prepared)\b.{0,25}?\b(relocat|travel)", re.I)
+
+
+def _asks_about(text: str) -> str | None:
+    m = _ADULT.search(text) or _WILLING.search(text)
+    return next(g for g in m.groups() if g).lower() if m else None
+
+
 def check_values(fields: list[tuple[str, str, str]], kb12_path: Path = KB12) -> list[str]:
     """Generic relocation check and user-filled KB-12 section 5c Yes/No checks."""
     out = []
     reloc_pref = _kb12_relocate(kb12_path)
     sec5c = _kb12_section5c_rules(kb12_path)
+    known = {}  # what a row asks about -> (its answer, where it is)
+    for q, want in sec5c:
+        if _asks_about(q):
+            known.setdefault(_asks_about(q), (want, "section 5c"))
+    for _w, name, answer in kb12_rows(kb12_path):
+        if _asks_about(name) and answer_token(answer):
+            known.setdefault(_asks_about(name), (answer_token(answer), f'row "{name}"'))
     texts = " ".join(v for _, v, _ in fields if isinstance(v, str))
     reloc_on_form = any(re.search(r"relocat", l, re.I) and answer_token(v) == "YES" for l, v, _ in fields)
     if reloc_on_form:
@@ -1289,6 +1312,12 @@ def check_values(fields: list[tuple[str, str, str]], kb12_path: Path = KB12) -> 
             if len(q_norm) >= 12 and q_norm in l_norm and got != want:
                 out.append(f'"{label[:70]}" is {got}; KB-12 section 5c says {want}.')
                 break
+        else:
+            want, where = known.get(_asks_about(label) or "", (got, ""))
+            # "Willing to travel 75% of the time?" or "relocate to Alaska?" can honestly be No beside a general Yes.
+            narrower = got == "NO" and _WILLING.search(label) and re.search(r"\d|\brelocate to (?!this|the|our)", label)
+            if got != want and not narrower:
+                out.append(f'"{label[:70]}" is {got}; KB-12 {where} says {want}.')
     return out
 
 
@@ -1527,7 +1556,7 @@ def cover_inputs(files: list[dict], dossier: Path, pdf: Path | None) -> list[dic
     ]
 
 
-def check_uploads(dom: dict, dossier: Path) -> list[str]:
+def check_uploads(dom: dict, dossier: Path, notes: list[str] | None = None) -> list[str]:
     out = []
     files = norm_files(dom)
     on_page = [
@@ -1570,6 +1599,10 @@ def check_uploads(dom: dict, dossier: Path) -> list[str]:
         attached += [{"name": n, "size": None} for n in page if name_rx[what].search(n) and n.lower() not in real]
 
         if what == "cover letter" and not inputs and not attached:
+            boxes = [l for l, _v, _k in dom_fields(dom)] + [_blank_parts(b)[1] or "" for b in dom.get("blanks") or []]
+            if notes is not None and pdf is not None and cover_slot(dossier) in ("upload", "attachment") and not any("cover" in b.lower() for b in boxes):
+                notes.append("application.md records a cover-letter upload on this form and the read-back shows none. Look at the page "
+                             "once: if there is no slot, correct `Cover slot:` in application.md.")
             continue
         if what == "cover letter" and pdf is None:
             out.append(
@@ -1936,7 +1969,7 @@ def typed_on_record_findings(
         if not drafted and not _is_prose_unit(label, value, kind):  # a drafted answer is compared however short it is
             continue
         # Skip work-history description boxes (checked separately by judge()).
-        if is_desc_label(clean_label):
+        if is_desc_label(clean_label, kind):
             continue
         if re.search(r"cover\s*letter", clean_label, re.I) and not NOTES_LABEL.search(clean_label) and cover:
             want, where = [cover], "the cover body (cover-note.md)"
@@ -2044,11 +2077,14 @@ _NOT_A_QUESTION = re.compile(r"[\W_\d]*(?:(?:this (?:field|question) is )?(?:req
                              r"|(?:please )?(?:select|choose|pick|check)(?: (?:an?|one|all|your|answer|option|options|that|appl(?:y|ies)))*)?[\W_]*", re.I)
 
 
+PICKS = ("radio", "select", "yesno", "combo", "checkbox")
+
+
 def unread_question_findings(dom: dict, visa_cfg: dict | None = None, kb12_path: Path = KB12) -> list[str]:
     """A Yes/No answer filed under words that are not its question, and a work-authorization question no field was read as."""
     import visa_gate as vg
     fields = [f for f in dom.get("fields") or [] if isinstance(f, dict) and str(f.get("value") or "").strip()]
-    picks = [f for f in fields if f.get("kind") in ("radio", "select", "yesno", "combo")]
+    picks = [f for f in fields if f.get("kind") in PICKS]
     shared = collections.Counter(_name_key(str(f.get("label") or "")) for f in picks if BARE_YESNO.fullmatch(str(f["value"])))
     fix = "Read the question on the page, write its exact words into this field's `label` in the saved read-back, and run handover again."
     out = []
@@ -2064,14 +2100,25 @@ def unread_question_findings(dom: dict, visa_cfg: dict | None = None, kb12_path:
                        'this is to each label ("(employer 2)").')
     read = [str(f.get("label") or "") for f in dom.get("fields") or [] if isinstance(f, dict)]
     read += [_blank_parts(b)[1] or "" for b in dom.get("blanks") or []]
-    read = [_name_key(r) for r in read if vg.classify(r) is not None]  # a label cut before its question was not read
+    read = [r for r in read if vg.classify(r) is not None]  # a label cut before its question was not read
+
+    def carries(label: str, q: str) -> bool:
+        """Is this label the question the page printed? A short label inside a longer question is only when both ask the same."""
+        r, key = _name_key(label), _name_key(q)
+        if len(r) <= 11:
+            return False
+        if key in r or (len(key) > 900 and key[:900] in r):
+            return True
+        # Other words on the same line may be a neighbour's label or a hint; words about the right to work make it another question.
+        return r in key and not re.search(r"sponsor|visa|authori[sz]|citizen|without|unless|restrict|permit", key.replace(r, " ", 1))
+
     for q in dom.get("asked") or []:
-        key = _name_key(str(q))
-        if vg.classify(str(q)) is None or any(len(r) > 11 and (r in key or key in r or key[:60] in r) for r in read):
+        if vg.classify(str(q)) is None or any(carries(r, str(q)) for r in read):
             continue
         out.append(f'the page asks "{str(q)[:160]}", and no field in the read-back carries that question, so its answer is not checked. '
-                   "If it is a heading or a mention with no control of its own, delete it from `asked` in the saved read-back. Otherwise find its "
-                   "answer on the page and write these words into that field's `label` (add the field if it is missing). Then run handover again.")
+                   "Find the control it belongs to, the one right below it if it is a heading, and write these words into that field's `label` in the "
+                   "saved read-back, before the words already there (add the field if it is missing). If it has no control at all, delete it from "
+                   "`asked`. Then run handover again.")
     return out
 
 
@@ -2115,7 +2162,7 @@ def handover_findings(
         if label and label != f.get("unlabelled"):
             continue
         shown = f'the {f.get("kind") or "text"} field "{label or "?"}" holding "{str(f["value"])[:50]}"'
-        if f.get("kind") in ("radio", "select", "yesno", "combo"):
+        if f.get("kind") in PICKS:
             out.append(f"the question of {shown} was not read, so its answer is not checked. Read it on the page, write its "
                        "exact words into this field's `label` in the saved read-back, and run handover again.")
         else:
@@ -2135,7 +2182,7 @@ def handover_findings(
         )
     else:
         out += submitted_fails(dossier)
-        out += check_uploads(dom, dossier)
+        out += check_uploads(dom, dossier, notes)
     out += check_blanks(dom.get("blanks"), kb12_path)
     out += check_cover_equivalent(dom)
     for m in dom.get("mismatched") or []:
@@ -2145,18 +2192,18 @@ def handover_findings(
         )
     # A field known only by its code name was stopped above; its name is not a question to judge an answer by.
     fields = dom_fields({"fields": [f for f in dom["fields"] if not (isinstance(f, dict) and f.get("unlabelled") and f.get("label") == f["unlabelled"]
-                                                                   and f.get("kind") in ("radio", "select", "yesno", "combo"))]}
+                                                                   and f.get("kind") in PICKS)]}
                         if isinstance(dom.get("fields"), list) else dom)
     roles, _ = load_roles(dossier=dossier, resume=resume_path, kb=kb07_path)
     if roles:
-        for label, value, _ in fields:
-            if is_desc_label(label):
+        for label, value, kind in fields:
+            if is_desc_label(label, kind):
                 verdict, msg = judge(value, roles, strong=bool(STRONG_LABEL.search(label)))
                 if verdict == "fail":
                     out.append(msg)
                 elif verdict == "unsure":
                     notes.append(f'READ BY EYE [{label[:40]}]: {msg}')
-    elif any(is_desc_label(label) and (value or "").strip() for label, value, _ in fields):
+    elif any(is_desc_label(label, kind) and (value or "").strip() for label, value, kind in fields):
         notes.append("work history: NOT CHECKED (no roles in resume.html).")
 
     visa_fails, visa_notes = check_visa(fields, cfg=visa_cfg, kb12_path=kb12_path)
@@ -2803,10 +2850,20 @@ def selftest() -> int:
             lead = "We plan rotas a long way ahead, so please answer for the whole time you expect to be with us. " * 2
             expect("handover: a label cut before its question does not count as that question",
                    len(blocked([(lead[:150], "No")], [lead + future])) == 1 and not blocked([(lead + future, "No")], [lead + future]))
+            expect("handover: a short label or a similar question does not stand for the longer one the page prints",
+                   len(blocked([("Work authorization", "Yes")], [future])) == 1
+                   and len(blocked([("Are you legally authorized to work in the United States?", "Yes")],
+                                   ["Are you legally authorized to work in the United States without sponsorship?"])) == 1)
             box = "I will now or in the future require sponsorship to work in the United States"
             expect("handover: a sponsorship statement left unticked is a No to it",
                    len(check_visa([(box, "unchecked", "checkbox")], cfg=_cfg, kb12_path=root / "none.md")[0]) == 1
                    and not check_visa([(box, "checked", "checkbox")], cfg=_cfg, kb12_path=root / "none.md")[0])
+            expect("handover: a neutral question answered with a work-authorization statement stops, and its printed line clears it",
+                   all(settled(q, v, k) for q, v, k in (
+                       ("Which of the following best describes you? *", "I am authorized to work in the U.S. and will not require sponsorship", "select"),
+                       ("Please select the statement that applies to you", "U.S. Citizen", "radio"),
+                       ("Select all that apply", "Green card holder; Veteran", "checkbox")))
+                   and not check_visa([("Which shift suits you best?", "Nights", "select")], cfg=_cfg, kb12_path=root / "none.md")[0])
             expect("handover: no wording line is built from a raw value, and a code name is only asked about once",
                    "wording:" not in check_visa([("What is your work authorization status?", "1", "radio")], cfg=_cfg, kb12_path=root / "none.md")[0][0]
                    and sum("sponsorship" in x for x in handover_findings({"scanned": 1, "blanks": [], "fields": [
@@ -2827,6 +2884,23 @@ def selftest() -> int:
             expect("handover: section 5c is read under the shipped heading, bracketed notes aside",
                    sc("Are you at least 18 years of age?", "No") and not sc("Are you at least 18 years of age?", "Yes")
                    and sc("Do you have U.S. military service?", "Yes"))
+            expect("handover: an ordinary question about duties, work style or work authorization is no job description box",
+                   not any(is_desc_label(l, k) for l, k in (
+                       ("Can you perform the essential duties of this job, with or without reasonable accommodation?", "radio"),
+                       ("Are you able to perform the duties of the position?", "text"), ("Have you read the job description?", "select"),
+                       ("Does your work history include commercial plumbing?", "radio"), ("Describe your work style", "textarea"),
+                       ("Describe the work environment you do your best in", "textarea"),
+                       ("Please describe your work authorization status", "textarea")))
+                   and all(is_desc_label(l, "textarea") for l in (
+                       "Job description", "Responsibilities", "Duties performed", "Describe your work", "Describe your role at this employer", "Description *")))
+            (root / "kb12-will.md").write_text("| Field | Answer |\n|---|---|\n| Willing to relocate | No |\n| Willing to travel (domestic / % frequency) | Yes, 25% |\n\n"
+                                               "## 5c. Standing\n\n| Question | Your answer |\n|---|---|\n| Are you at least 18? | Yes |\n", encoding="utf-8")
+            will = lambda l, v: check_values([(l, v, "radio")], kb12_path=root / "kb12-will.md")
+            expect("handover: age, relocation and travel are checked however the form words them",
+                   all(will(l, v) for l, v in (("Are you 18 years of age or older?", "No"), ("Are you over the age of 18?", "No"),
+                                               ("Are you willing to relocate?", "Yes"), ("Are you open to travel?", "No")))
+                   and not any(will(l, v) for l, v in (("Are you 18 years of age or older?", "Yes"), ("Are you 21 or older?", "No"),
+                                                       ("Do you need relocation assistance?", "Yes"), ("Are you willing to travel 75% of the time?", "No"))))
             expect("handover: some of a role's bullets is a line to read, never a silent pass",
                    judge(" ".join(nurse["bullets"][1:]), roles)[0] == "unsure")
             expect("report: no form, or more read-backs than forms, is never a pass",

@@ -1315,7 +1315,7 @@ def _normalized(text: str) -> str:
     low = re.sub(r"(?<![\d.,$/])(\d{1,2})\s*\(\s*(?:\d{1,2}|" + _W + r")\s*\)(?=\s*\+?\s*-?\s*(?:years?|yrs?)\b)", r"\1", low)
     low = re.sub(r"(?<![\w)])\(\s*(\d{1,2})\s*\)(?=\s*\+?\s*-?\s*(?:years?|yrs?)\b)", r"\1", low)
     low = re.sub(r"\b" + _W + r"(?=\s+thousand\b)", lambda m: str(NUM_WORDS[m.group(0)]), low)
-    low = re.sub(r"\b(\d{1,2})\s+thousand(?=[\s-]+(?:[a-z]+\s+){0,2}(?:hours?|hrs?)\b)", r"\1,000", low)
+    low = re.sub(r"\b(\d{1,2})(?:k|\s+thousand)(?=[\s-]+(?:[a-z]+\s+){0,2}(?:hours?|hrs?)\b)", r"\1,000", low)
     low = re.sub(r"\b(?:a\s+)?dozen\s+(?=(?:years?|yrs?|months?)\b)", "12 ", low)
     low = re.sub(r"\byoe\b", "years of experience", low)  # "5+ YOE" is "5+ years of experience"
     # "6y+", "3y experience", "6+ y experience": a bare "y" right after a digit count is years (digits only)
@@ -1327,10 +1327,13 @@ def _normalized(text: str) -> str:
     low = _months_as_years(low)
     # "5 yr acute care" as "5 yrs acute care"; "a 4 yr degree" and "2 yr program" stay as they are
     low = re.sub(r"(?<![\d.,$/\w])(?!1\b)(\d{1,2}\+?)\s*yr\b\.?(?!\s*(?:degree|diploma|program|college|school|university|contract|term|warranty|lease|old))", r"\1 yrs", low)
-    low = re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+seasons(?=\s+(?:of|as|in|with|on|working|experience)\b)", r"\1\2 years", low)
-    # Any one word between a count and "years" only stresses the count ("5 school years", "six full years").
-    return re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+(?!(?:to|or|and|in|of|for|the|per|within|last|past|next|prior|first|a|an"
-                  r"|years?|yrs?|months?|weeks?|days?|hours?)\b)[a-z]+(?:-[a-z]+)?\s+(?=(?:years|yrs)\b)", r"\1\2 ", low)
+    low = re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+(?:(?!(?:for|per|the|of|in)\b)[a-z]+\s+){0,2}seasons(?=\s+(?:of|as|at|in|with|on|working|experience|required|preparing)\b)", r"\1\2 years", low)
+    # "Minimum years experience 5" at the end of a line, as "Minimum years experience: 5"
+    low = re.sub(r"(?m)\b((?:years?|yrs?)\.?\s+(?:of\s+)?(?:[a-z]+\s+){0,2}experience(?:\s+(?:required|needed))?)\s+(\d{1,2}\s*\+?)[ \t]*$", r"\1: \2", low)
+    # Up to three words between a count and "years" only stress it ("5 school years", "three full academic years").
+    return re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+(?:(?!(?:to|or|and|in|of|for|the|per|within|last|past|next|prior|first|a|an"
+                  r"|with|over|who|that|have|has|had|by|from|at|on|is|are|more|than|other|old|many|several"
+                  r"|am|pm|years?|yrs?|months?|weeks?|days?|hours?)\b)[a-z]+(?:-[a-z]+)?(?:,?\s+(?!(?:years|yrs)\b)|\s+)){1,3}(?=(?:years|yrs)\b)", r"\1\2 ", low)
 
 
 # The fallback for a label line no shape above reads: an experience word, a years word, a separator and a bare
@@ -1430,7 +1433,7 @@ def _read_sentence(sentence: str, in_req: bool, in_pref: bool, waived: bool):
     counts += [(_number(n), None) for n in _OR_OFFER.findall(l)]  # "(or 5 with a degree)": the lowest offer is shown
     lowest = min(counts, key=lambda c: c[0])
     preferred = in_pref or any(p in l for p in PREFERRED)
-    in_months = any(_number(m.group(1)) >= 12 for m in _MONTHS.finditer(raw))  # a converted count is for a person to read
+    in_months = any(_number(m.group(1)) >= 12 for m in _MONTHS.finditer(raw)) or bool(re.search(r"\bseasons\b", raw))  # a converted count is for a person to read
     firm = len(counts) == 1 and not in_months and not preferred and not waived and _is_plain_requirement(l, raw, in_req)
     return (lowest[0], lowest[1], preferred, not firm, max(c[0] for c in counts))
 
@@ -1832,11 +1835,13 @@ def _selftest_parsing(check) -> None:
             ):
                 check(f"a span of months that asks for no work stays silent: {line}", verdict_for_text(line, "Clerk")[0], "PASS")
             silent = [line for c in ("5 years", "5 yr", "60 months", "60 months or more", "60 mos.", "sixty months", "10,000 hours",
-                                "ten thousand hours", "5 school years", "5 academic years")
+                                "ten thousand hours", "10k hours", "5 school years", "5 full academic years", "5 recent, verifiable years")
                       for w in ("of nursing", "acute care", "OTR driving", "teaching high school", "as a paralegal", "on the tools")
                       for t in ("Must have {} {}.", "{} {} required.", "You have {} {}.", "Requires {} {}", "Applicants should have {} {}")
                       for line in [t.format(c, w)] if verdict_for_text("Requirements:\n- " + line, "Clerk")[0] == "PASS"]
-            check("seasons of work count as years", verdict_for_text("Requirements:\n- Five seasons of commercial fishing", "Deckhand")[0], "REVIEW")
+            for line in ("Five seasons of commercial fishing", "3+ busy seasons in public accounting", "Minimum of 3 busy seasons at a CPA firm",
+                         "Five seasons of lawn care experience required", "3 tax seasons of experience preparing returns", "Minimum Years Experience 5"):
+                check(f"seasons, and a count after its label, are read: {line}", verdict_for_text("Requirements:\n- " + line, "Clerk")[0], "REVIEW")
             check("a bar in years, months or hours is never silent, whatever the field", silent, [])
             DROP_FLOOR = 6
             buf = io.StringIO()

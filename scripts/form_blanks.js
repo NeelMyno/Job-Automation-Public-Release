@@ -29,7 +29,8 @@
     (el.name || '') + (el.id || '') + (typeof el.className === 'string' ? el.className : '')
   );
   const clean = t => (t || '').replace(/\s+/g, ' ').trim();
-  const CONTROLS = 'input:not([type=hidden]),select,textarea,[contenteditable=""],[contenteditable=true],[role=combobox],[aria-haspopup=listbox]';
+  const CONTROLS = 'input:not([type=hidden]),select,textarea,[contenteditable=""],[contenteditable=true],[role=combobox],[aria-haspopup=listbox],[role=checkbox],[role=switch]';
+  const BOX = 'input[type=checkbox],[role=checkbox],[role=switch]', ticked = c => c.tagName === 'INPUT' ? c.checked : c.getAttribute('aria-checked') === 'true';
   // A node's words without the controls inside it, so a label that wraps a <select> is not its option list.
   const linesOf = n => {
     const c = n.cloneNode(true);
@@ -46,7 +47,14 @@
   const PICK = /^\W*$|^\W*(?:please )?(?:(?:select|choose)\b(?!\W+(?:not|to)\b).{0,40}|pick(?:\W+(?:an?|one|your|the|from)\b.{0,40})?|(?:please )?make an? (?:selection|choice)|(?:nothing|none|no option|not) selected|no selection|please specify|start typing.{0,20}|(?:type to )?search(?:\W+(?:here|by|for)\b.{0,30})?)\W*$/i;
   const VISA = /sponsor|authori[sz]|visa\b|right to work|work permit|legally|citizen/i;
   // Page furniture, never a question of the application: a cookie notice, a language menu in the page's header.
-  const furniture = el => !!el.closest('nav,header,footer,[class*=cookie i],[id*=cookie i],[id*=onetrust i],[class*=onetrust i]') && !el.closest('form');
+  // A small form of its own in there, such as a newsletter box, is furniture too; the application's own form never is.
+  const furniture = el => {
+    const zone = el.closest('nav,header,footer,[class*=cookie i],[id*=cookie i],[id*=onetrust i],[class*=onetrust i],[class*=newsletter i],[id*=newsletter i]');
+    const form = el.closest('form');
+    if (!zone || !form) return !!zone;
+    const size = n => [...n.querySelectorAll(CONTROLS)].filter(vis).length;
+    return (zone.contains(form) || form === zone) && size(form) < size(document) - size(form);
+  };
   const readCombos = new Set();
   const isTrigger = el => el.tagName !== 'INPUT' && el.tagName !== 'SELECT' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox');
   // Yes / No buttons that stand as a pair; a dropdown that shows "Yes" is not one of them.
@@ -176,15 +184,15 @@
   const optionText = el => {
     const l = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
     if (l && clean(l.innerText)) return clean(l.innerText);
-    const own = byIds(el.getAttribute('aria-labelledby')) || clean(el.getAttribute('aria-label'));
+    const own = byIds(el.getAttribute('aria-labelledby')) || clean(el.getAttribute('aria-label')) || (el.tagName === 'INPUT' ? '' : clean(el.innerText));
     if (own) return own;
     if (!/^\W*(?:on|off|true|false|\d*)\W*$/i.test(el.value || '')) return clean(el.value);
     // A raw value ("1") on a page that prints the option's words beside the button. Before or after it, whichever side
     // the whole group uses; when both sides have words, neither is taken and the raw value stands for a person to read.
-    const set = el.name ? [...document.querySelectorAll(`input[type=${el.type}]`)].filter(x => x.name === el.name) : [el];
+    const set = el.name && el.tagName === 'INPUT' ? [...document.querySelectorAll(`input[type=${el.type}]`)].filter(x => x.name === el.name) : [el];
     const side = (x, way) => {
       for (let n = x[way]; n; n = n[way]) {
-        if (n.nodeType === 1 && (!/^inline/.test(getComputedStyle(n).display) || n.tagName === 'BR' || holds(n))) return '';
+        if (n.nodeType === 1 && (!(/^inline/.test(getComputedStyle(n).display) || /flex|grid/.test(getComputedStyle(n.parentElement).display)) || n.tagName === 'BR' || holds(n))) return '';
         if (clean(n.textContent)) return n.nodeType === 8 ? '' : clean(n.textContent);
       }
       return '';
@@ -201,7 +209,7 @@
 
   // Text inputs, date inputs, and textareas.
   document.querySelectorAll('input[type=text],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=month],input[type=week],input[type=time],input[type=datetime-local],input[type=search],input[type=password],input:not([type]),textarea').forEach(el => {
-    if (!vis(el) || skip(el) || el.closest('[class*=select__],[class*=Select],.chosen-container') || el.getAttribute('role') === 'combobox' || el.getAttribute('aria-hidden') === 'true') return;
+    if (!vis(el) || skip(el) || furniture(el) || el.closest('[class*=select__],[class*=Select],.chosen-container') || el.getAttribute('role') === 'combobox' || el.getAttribute('aria-hidden') === 'true') return;
     scanned++;
     const lab = sigOf(el) + labelOf(el);
     if (!el.value.trim()) blanks.push(['text', lab.slice(0, 1000), !!el.required || el.getAttribute('aria-required') === 'true']);
@@ -258,8 +266,14 @@
   });
 
   // ARIA radiogroups built from non-input buttons.
-  document.querySelectorAll('[role=radiogroup]').forEach(g => {
-    const rs = [...g.querySelectorAll('[role=radio]')].filter(r => r.tagName !== 'INPUT');
+  // Some pages leave the group's own role out: then the nearest box around two of them is the group.
+  const loose = new Set([...document.querySelectorAll('[role=radio]')].filter(r => r.tagName !== 'INPUT' && !r.closest('[role=radiogroup]')).map(r => {
+    let n = r.parentElement;
+    while (n && n.querySelectorAll('[role=radio]').length < 2) n = n.parentElement;
+    return n && !/^(FORM|BODY|HTML)$/.test(n.tagName) ? n : null;
+  }).filter(Boolean));
+  [...document.querySelectorAll('[role=radiogroup]'), ...loose].forEach(g => {
+    const rs = [...g.querySelectorAll('[role=radio]')].filter(r => r.tagName !== 'INPUT' && !r.querySelector('input[type=radio]'));
     if (!rs.length || !vis(g)) return;
     scanned++;
     const lab = groupLabel(rs[0], rs);
@@ -273,8 +287,18 @@
     const lab = groupLabel(bs[0], bs);
     if (nameOnly.has(bs[0]) && !bs[0].closest('form')) return;  // page furniture, such as a cookie notice
     scanned++;
-    const on = bs.find(x => /active|selected|checked/i.test(typeof x.className === 'string' ? x.className : '')
-      || ['aria-pressed', 'aria-checked', 'aria-selected'].some(a => x.getAttribute(a) === 'true') || /^(on|checked|active)$/.test(x.dataset.state || ''));
+    // What the page says in its own state attributes comes first; class names count only when it says nothing there.
+    // "inactive", "not-selected" and Tailwind's "active:scale-95" are not a chosen button, and two chosen ones are none.
+    const said = x => {
+      for (const a of ['aria-pressed', 'aria-checked', 'aria-selected']) if (/^(true|false)$/.test(x.getAttribute(a) || '')) return x.getAttribute(a) === 'true';
+      return /^(on|checked|active|selected)$/.test(x.dataset.state || '') ? true : /^(off|unchecked|inactive|unselected)$/.test(x.dataset.state || '') ? false : null;
+    };
+    const styled = x => (typeof x.className === 'string' ? x.className : '').split(/\s+/).filter(t => !/[:[]/.test(t)).some(t => {
+      const w = t.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase().split(/[-_]+/);
+      return w.some((p, i) => /^(active|selected|checked)$/.test(p) && !/^(in|un|not|non|de|no)$/.test(w[i - 1] || ''));
+    });
+    const told = bs.some(x => said(x) !== null), chosen = bs.filter(x => told ? said(x) : styled(x));
+    const on = chosen.length === 1 ? chosen[0] : null;
     if (!on) blanks.push(['yesno', lab.slice(0, 1000), true]);
     else put(bs[0], { label: lab.slice(0, 2000), value: on.innerText.trim(), kind: 'yesno' });
   });
@@ -299,12 +323,13 @@
   const must = c => c.required || c.getAttribute('aria-required') === 'true';
   const groupsOf = new Map();  // the box (or shared name) that holds a question's checkboxes -> those checkboxes
   const yesNo = c => /^(yes|no)$/i.test(optionText(c));
-  const seenBoxes = [...document.querySelectorAll('input[type=checkbox]')].filter(c => !skip(c) && !shadow(c) && (vis(c) || (vis(c.parentElement) && c.labels && c.labels.length)));
+  const seenBoxes = [...document.querySelectorAll(BOX)].filter(c => !skip(c) && !shadow(c) && !furniture(c)
+    && c.getAttribute('aria-hidden') !== 'true' && !(c.tagName !== 'INPUT' && c.querySelector('input[type=checkbox]')) && (vis(c) || (vis(c.parentElement) && c.labels && c.labels.length)));
   let last = null;
   seenBoxes.forEach((c, i) => {
     const fs = c.closest('fieldset'), prev = seenBoxes[i - 1];
     let n = c.parentElement, up = 0;
-    while (n && up < 6 && n !== fs && !/^(FORM|BODY)$/.test(n.tagName) && n.querySelectorAll('input[type=checkbox]').length < 2) { n = n.parentElement; up++; }
+    while (n && up < 6 && n !== fs && !/^(FORM|BODY)$/.test(n.tagName) && seenBoxes.filter(x => n.contains(x)).length < 2) { n = n.parentElement; up++; }
     let key = !n || up >= 6 || /^(FORM|BODY)$/.test(n.tagName) ? c : n;
     if (key === c && c.name && seenBoxes.filter(x => x.name === c.name).length > 1) key = 'name:' + c.name;
     if (key === c && prev && yesNo(c) && groupsOf.has(prev) && groupsOf.get(prev).length === 1 && yesNo(prev)
@@ -318,7 +343,7 @@
       && last.parentElement.contains(key)) { groupsOf.get(last).push(...cb); groupsOf.delete(key); } else last = key;
   }
   groupsOf.forEach(cb => {
-    const fs = cb[0].closest('fieldset'), on = cb.filter(c => c.checked);
+    const fs = cb[0].closest('fieldset'), on = cb.filter(ticked);
     const alone = cb.length === 1 && !fs && !yesNo(cb[0]);  // one statement box, not an answer to a question
     const lab = alone ? '' : groupLabel(cb[0], cb), named = !alone && !nameOnly.has(cb[0]);
     const kind = cb.length <= 2 && cb.every(yesNo) ? 'radio' : 'checkbox';
@@ -330,19 +355,24 @@
     }
     cb.forEach(c => {
       const named = c.labels && [...c.labels].some(l => words(l));  // a bare box is known by the text above it
-      const beside = optionText(c), text = named || !alone || (beside !== clean(c.value) && beside.length > 3) ? beside : groupLabel(c), consent = /consent|agree|acknowledg|privacy|gdpr|recruit|certif|confirm/i.test(text);
+      const beside = optionText(c), text = named || !alone || (beside !== clean(c.value) && beside.length > 3) || c.tagName !== 'INPUT' && beside ? beside : groupLabel(c), consent = /consent|agree|acknowledg|privacy|gdpr|recruit|certif|confirm/i.test(text);
       if (yesNo(c)) return;
       // Beside a ticked box, only one marked required in the page's own code is still owed.
-      const owed = grouped ? on.length > 0 && c.required : must(c) || consent;
+      const owed = grouped ? on.length > 0 && must(c) : must(c) || consent;
       // A statement about the right to work left unticked is an answer too: it says no to its own words.
-      const unsaid = !c.checked && !must(c) && !owed && VISA.test(text) && !/\?/.test(text) && text.length > 14;
+      const unsaid = !ticked(c) && !must(c) && !owed && VISA.test(text) && !/\?/.test(text) && text.length > 14;
       if (unsaid) {
         if (!grouped) { scanned++; fields.push({ label: text.slice(0, 2000), value: 'unchecked', kind: 'checkbox' }); }
         return;
       }
-      if (c.checked ? !(consent || VISA.test(text) || (!grouped && must(c))) : !owed) return;
+      if (!grouped && ticked(c) && (!text || text === clean(c.value) || nameOnly.has(c)) && c.closest('form')) {  // its words were not read
+        scanned++;
+        fields.push({ label: text, value: 'checked', kind: 'checkbox', unlabelled: text });
+        return;
+      }
+      if (ticked(c) ? !(consent || VISA.test(text) || (!grouped && must(c))) : !owed) return;
       if (!grouped) scanned++;
-      if (c.checked) fields.push({ label: text.slice(0, 2000), value: 'checked', kind: 'checkbox' });
+      if (ticked(c)) fields.push({ label: text.slice(0, 2000), value: 'checked', kind: 'checkbox' });
       else blanks.push(['checkbox', text.slice(0, 1000), must(c)]);
     });
   });
@@ -468,8 +498,10 @@
       }
     }
   }
+  // The words of an option are an answer, not a question; the field they belong to is read above.
+  const options = new Set([...document.querySelectorAll('input[type=radio],[role=radio],' + BOX)].map(optionText));
   const asked = [...new Set([...document.body.innerText.split(/\n+/).map(clean).filter(t => /[?*]/.test(t)), ...above])]
-    .filter(t => t.length > 14 && t.length < 2000 && VISA.test(t)).slice(0, 20);
+    .filter(t => t.length > 14 && t.length < 2000 && VISA.test(t) && !options.has(t)).slice(0, 20);
 
   // Questions inside open shadow roots: this script does not read them, so it counts them.
   let unreadableShadow = 0;

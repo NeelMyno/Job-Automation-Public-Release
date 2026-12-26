@@ -525,12 +525,12 @@ def selftest() -> int:
 
     # (i) Timed @OWED[you|YYYY-MM-DDTHH:MM|what]
     timed_html = ('var APPLICATIONS=[{co:"Oak Clinic", status:"interview", '
-                  'next:"@OWED[you|2030-05-01T17:00|submit portfolio packet]", '
+                  'next:"@OWED[you|2030-05-01T09:30|send license copy]", '
                   'folder:"applications/zzz-none"}];\nvar NETWORK=[];')
     rt = build(timed_html, today=date(2030, 5, 1), check_calls=False, now=datetime(2030, 5, 1, 16, 20))
     to = rt.all_owed[0]
-    c("timed @OWED parses at='17:00'", to.at, "17:00")
-    c("timed @OWED 40 min before is due-soon", to.state(date(2030, 5, 1), datetime(2030, 5, 1, 16, 20)), "due-soon")
+    c("timed @OWED parses at='09:30'", to.at, "09:30")
+    c("timed @OWED 45 min before is due-soon", to.state(date(2030, 5, 1), datetime(2030, 5, 1, 8, 45)), "due-soon")
     c("timed @OWED past hour same day is overdue", to.state(date(2030, 5, 1), datetime(2030, 5, 1, 17, 5)), "overdue")
     d_only = Owed("Oak Clinic", "you", date(2030, 5, 1), "send license", "next")
     c("date-only @OWED on same day is NOT overdue", d_only.state(date(2030, 5, 1), datetime(2030, 5, 1, 23, 0)) != "overdue", True)

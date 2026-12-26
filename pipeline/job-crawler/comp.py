@@ -322,7 +322,7 @@ def _candidates(text):
         lo = float(m.group("n1").replace(",", "")) * m1
         hi = float(m.group("n2").replace(",", "")) * m2 if m.group("n2") else lo
         if m.group("n2") and not m.group("m1") and m.group("m2") and lo < 1000:
-            lo *= m2  # "$200-$260K": the K covers both ends
+            lo *= m2  # "$58-$66K": the K covers both ends
         # A figure right after a kept pay figure is the next item of the same list ("US: $27-$31 per
         # hour; Canada: $19-$23 per hour"), so it needs no pay word of its own.
         listed = out and m.start() - prev_start_end <= LIST_GAP
