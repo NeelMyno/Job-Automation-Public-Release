@@ -253,6 +253,25 @@ class TestTrackerWriter(unittest.TestCase):
         # the network row (NETWORK array) was NOT annotated
         self.assertNotIn('name:"Zed", status:"lead", notes:"n", liveness', new_text)
 
+    def test_a_row_the_crawler_writes_over_several_lines(self):
+        import crawl
+        lead = dict(company="Harbor", title="Cook {nights}", location="Troy, OH", url="https://jobs.lever.co/harbor/1",
+                    posted_at="2031-03-01", ats="lever", source="ats", remote=False)
+        text = MINI_TRACKER.replace(L._APP_START + "\n", L._APP_START + "\n" + crawl._js_row(lead).rstrip("\n") + "\n", 1)
+        rows = L.parse_applications(text)
+        self.assertEqual((len(rows), rows[0]["url"], rows[0]["status"]), (4, "https://jobs.lever.co/harbor/1", "lead"))
+        new, note = L.rewrite_tracker(text, {r["idx"]: "dead" for r in rows}, "2031-03-18")
+        self.assertTrue(note.startswith("ok: 4"), note)
+        self.assertEqual(new.count('liveness:"dead", checked:"2031-03-18"'), 4)
+        again = L.rewrite_tracker(new, {r["idx"]: "dead" for r in L.parse_applications(new)}, "2031-03-18")
+        self.assertTrue(again[1].startswith("already current"), again[1])
+        split = new.replace(', liveness:"dead", checked:', ',\n   liveness:"dead",\n   checked:', 1)  # a person put the stamp on its own lines
+        moved, note = L.rewrite_tracker(split, {r["idx"]: "live" for r in L.parse_applications(split)[:1]}, "2031-04-01")
+        self.assertTrue(note.startswith("ok: 1"), note)
+        self.assertEqual(L.parse_applications(moved)[1:][0]["line"], L.parse_applications(split)[1:][0]["line"])
+        own = '  {co:"Alpha",\n   apply:"https://x.example/1"\n  },'  # a closing brace on its own line keeps its line
+        self.assertEqual(L.set_liveness_on_line(own, "live", "2031-03-18").count("\n"), 2)
+
     def test_rewrite_tracker_idempotent(self):
         rows = L.parse_applications(MINI_TRACKER)
         updates = {r["idx"]: "dead" for r in rows}
@@ -262,6 +281,110 @@ class TestTrackerWriter(unittest.TestCase):
         twice, note = L.rewrite_tracker(once, updates2, "2031-03-18")
         self.assertEqual(once, twice)                               # no drift on re-run
         self.assertTrue(note.startswith("already current"), note)
+
+
+class TestNewBoards(unittest.TestCase):
+    UID = "0b1c2d3e-0000-4000-8000-00000000000b"
+
+    def test_detect_and_resolve_new_ats(self):
+        cases = [
+            (f"https://jobs.eu.lever.co/acme/{self.UID}", "lever_eu", "acme", self.UID),
+            ("https://jobs.gem.com/acme/nurse-lead", "gem", "acme", "nurse-lead"),
+            ("https://acme.recruitee.com/o/accountant-2", "recruitee", "acme", "accountant-2"),
+            ("https://acme.breezy.hr/p/0b1c2d3e0000-welder", "breezy", "acme", "0b1c2d3e0000"),
+            (f"https://acme.pinpointhq.com/en/postings/{self.UID}", "pinpoint", "acme", self.UID),
+            ("https://jobs.polymer.co/acme/445566", "polymer", "acme", "445566"),
+        ]
+        for url, ats, slug, jid in cases:
+            self.assertEqual(L.resolve_target(url), (ats, slug, jid), url)
+
+    def test_a_lever_error_body_is_never_a_dead_job(self):
+        with mock.patch.object(L, "fetch", lambda url, timeout=25: {"error": "rate limited"}):
+            self.assertEqual(L.check_url(f"https://jobs.lever.co/acme/{self.UID}")[0], "uncertain")
+
+    def test_spoofed_domains_rejected(self):
+        for bad in ("https://evil-lever.co/acme/1", "https://evilgreenhouse.io/acme/jobs/1",
+                    "https://not-ashbyhq.com/acme/1"):
+            self.assertIsNone(L.detect_ats(bad), bad)
+
+    def test_lever_eu_queries_eu_api_not_us(self):
+        called = []
+
+        def stub_fetch(url, timeout=25):
+            called.append(url)
+            return [{"id": self.UID}]
+
+        with mock.patch.object(L, "fetch", stub_fetch):
+            v, r = L.check_url(f"https://jobs.eu.lever.co/acme/{self.UID}")
+        self.assertEqual(v, "live")
+        self.assertIn("Lever EU", r)
+        self.assertEqual(len(called), 1)
+        self.assertIn("api.eu.lever.co", called[0])
+        self.assertNotIn("api.lever.co", called[0])
+
+    def test_six_new_ats_api_checks(self):
+        payloads = {
+            "gem": [{"id": "nurse-lead"}],
+            "recruitee": {"offers": [{"slug": "accountant-2"}]},
+            "breezy": [{"id": "0b1c2d3e0000"}],
+            "pinpoint": {"data": [{"path": f"/en/postings/{self.UID}"}]},
+            "polymer": {"items": [{"id": "445566"}]},
+        }
+        urls = {
+            "gem": "https://jobs.gem.com/globex/nurse-lead",
+            "recruitee": "https://globex.recruitee.com/o/accountant-2",
+            "breezy": "https://globex.breezy.hr/p/0b1c2d3e0000-welder",
+            "pinpoint": f"https://globex.pinpointhq.com/en/postings/{self.UID}",
+            "polymer": "https://jobs.polymer.co/globex/445566",
+        }
+        for ats, data in payloads.items():
+            with mock.patch.object(L, "fetch", return_value=data):
+                v, _ = L.check_url(urls[ats])
+                self.assertEqual(v, "live", ats)
+            with mock.patch.object(L, "fetch", return_value=[] if isinstance(data, list) else {"offers": [], "data": [], "items": []}):
+                v, _ = L.check_url(urls[ats])
+                self.assertEqual(v, "dead", ats)
+
+
+    def test_polymer_reads_every_page_and_its_own_job_id(self):
+        pages = {1: {"items": [{"job_id": 101}], "meta": {"is_last": False, "count": 2}},
+                 2: {"items": [{"job_id": 102}], "meta": {"is_last": True, "count": 2}}}
+        def paged(url, **k):
+            return pages[2 if "page=2" in url else 1]
+        with mock.patch.object(L, "fetch", side_effect=paged):
+            self.assertEqual(L.check_url("https://jobs.polymer.co/globex/102")[0], "live")
+            self.assertEqual(L.check_url("https://jobs.polymer.co/globex/999")[0], "dead")
+        short = {"items": [{"job_id": 101}], "meta": {"is_last": True, "count": 40}}
+        with mock.patch.object(L, "fetch", return_value=short):
+            self.assertEqual(L.check_url("https://jobs.polymer.co/globex/999")[0], "uncertain")
+
+
+class TestEightfold(unittest.TestCase):
+    def test_html_never_returns_live_for_eightfold(self):
+        v, r = L.classify(200, "https://jobs.harbor.example/careers/job/12345678?domain=harbor.example",
+                          LIVE_JD_BODY,
+                          original_url="https://jobs.harbor.example/careers/job/12345678?domain=harbor.example")
+        self.assertEqual(v, "uncertain")
+        self.assertIn("client-side", r)
+        v2, _ = L.classify(200, "https://careers.harbor.example/job/1",
+                           LIVE_JD_BODY + '<script src="https://static.eightfold.ai/app.js"></script>',
+                           original_url="https://careers.harbor.example/job/1")
+        self.assertEqual(v2, "uncertain")
+
+    def test_classify_eightfold_live_dead_uncertain(self):
+        v, r = L.classify_eightfold(200, '{"data": {"id": 9001001, "displayJobId": "R-9001"}}', "9001001", "harbor.example")
+        self.assertEqual(v, "live")
+        self.assertIn("R-9001", r)
+        v, _ = L.classify_eightfold(404, '{"error": {"message": "Position not found"}}', "9001001", "harbor.example")
+        self.assertEqual(v, "dead")
+        v, _ = L.classify_eightfold(500, "error", "9001001", "harbor.example")
+        self.assertEqual(v, "uncertain")
+
+    def test_missing_pid_or_domain_is_uncertain_without_network(self):
+        with mock.patch.object(L.http_util, "read_url", side_effect=AssertionError("network used")):
+            v, r = L.check_eightfold("https://jobs.harbor.example/careers/job/9001001")
+        self.assertEqual(v, "uncertain")
+        self.assertIn("no position id or domain", r)
 
 
 if __name__ == "__main__":

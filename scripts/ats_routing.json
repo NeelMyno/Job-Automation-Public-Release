@@ -1,0 +1,110 @@
+{
+  "_about": "Per-ATS routing and quirk notes for the fill stage, read by scripts/fill_ready.py (pre and handover). Try every public form first: no whole hiring system defaults to a paste kit. route: automation = fill in the isolated automation browser; fill-and-paste-kit = fill and DOM-verify there, then hand the user the direct link and a paste kit if a live submit block occurs; paste-kit-only = no fill attempt, paste kit only (opt in by changing a row if a specific system blocks you); user-login-then-fill = the user signs in inside the isolated window, the agent fills after. src is null or a generic rule path. no_resume_field: true = the form has no file field, so handover skips the resume-attached check.",
+  "ats": {
+    "Ashby": {
+      "hosts": [
+        "jobs.ashbyhq.com"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Public form, fill in the isolated automation browser (never the user's everyday profile).",
+        "One-line inputs and some text areas are controlled React fields: type by keystroke, then confirm mismatched is empty in form_blanks.js.",
+        "Yes/No questions are often button pairs; read the selected state back for work-authorization checks.",
+        "Skip 'Autofill from resume' so typed fields match the tailored dossier files."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Greenhouse": {
+      "hosts": [
+        "job-boards.greenhouse.io",
+        "boards.greenhouse.io"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Public board form, fill in the isolated automation browser.",
+        "If a link opens a MyGreenhouse account flow whose terms disallow automated access, stop and hand over a paste kit with that exact reason; embedded no-account board forms are fine.",
+        "One-line inputs are controlled React fields: type by keystroke.",
+        "Location and school comboboxes may reject direct fill: click, type, then click the matching option."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Lever": {
+      "hosts": [
+        "jobs.lever.co"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Try filling and DOM-verifying in the automation browser first. If the live form hits an hCaptcha or submit verification error, write '## Lever paste kit' in application.md with the direct /apply link, every label and exact value in form order, and absolute file paths, and name the exact reason.",
+        "Lever may display attached file names in uppercase CSS while input.files keeps the real filename."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Rippling": {
+      "hosts": [
+        "ats.rippling.com"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Try filling and DOM-verifying in the automation browser first. If the live form hits a bot check that fails in the automation browser, write '## Rippling paste kit' in application.md with the direct link, values in form order, and file paths, and name the exact reason.",
+        "Rippling fields are controlled React fields: type by keystroke.",
+        "Upload status text often prints 'File <name> uploaded successfully'."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "SmartRecruiters": {
+      "hosts": [
+        "jobs.smartrecruiters.com"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Try filling in the automation browser first. If a bot challenge blocks the one-click apply page, stop and write '## SmartRecruiters paste kit' in application.md with the direct link, values in form order, and file paths, naming the exact challenge."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Workday": {
+      "hosts": [
+        "myworkdayjobs.com"
+      ],
+      "route": "user-login-then-fill",
+      "quirks": [
+        "Auth-walled: the user creates the account and signs in inside the isolated window; the agent fills after. Never handle credentials.",
+        "Multi-step: fill through every step with Save and Continue up to the Review page; stop there and never submit.",
+        "Custom comboboxes (location, school) may reject direct fill: click, type, then click the matching option; date inputs may concatenate, so clear via the native setter if needed."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Breezy": {
+      "hosts": [
+        "breezy.hr"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Public form, try filling in the automation browser first.",
+        "Some work-history description boxes expose the date row as their accessible label."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "Gem": {
+      "hosts": [
+        "jobs.gem.com"
+      ],
+      "route": "automation",
+      "quirks": [
+        "Public form, try filling in the automation browser first."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    },
+    "YC Work at a Startup": {
+      "hosts": [
+        "workatastartup.com"
+      ],
+      "route": "user-login-then-fill",
+      "no_resume_field": true,
+      "quirks": [
+        "Auth-walled: the user signs in inside the isolated window, then the agent fills the Apply message.",
+        "The Apply dialog has no file upload field; handover skips the resume-attached check."
+      ],
+      "src": ".claude/rules/application-protocol.md"
+    }
+  }
+}

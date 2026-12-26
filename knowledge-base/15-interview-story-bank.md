@@ -18,17 +18,16 @@ e.g. "tell me about a time something went wrong," "why should we trust you under
 behavioral round at a company that explicitly screens for ownership.]
 
 - **S:** [The situation, 1-2 sentences of real context, just enough for a stranger to follow. Example
-  shape: "Two days before a launch, a system the whole team depended on started failing
-  intermittently, and nobody knew why yet."]
-- **T:** [What was specifically on you, not "the team." Example shape: "I'd touched that part of the
-  system most recently, so it fell to me to find the cause first."]
+  shape: "Two days before a state inspection, the medication fridge on our unit started
+  drifting out of range, and nobody knew why yet."]
+- **T:** [What was specifically on you, not "the team." Example shape: "I was the last to sign the
+  temperature log, so it fell to me to find the cause first."]
 - **A:** [What you actually did, in enough real detail that a follow-up question doesn't expose that
-  you're generalizing. Usually the longest of the four. Example shape: "I pulled the recent change
-  history, isolated it to one specific dependency update, rolled that piece back to stop the
-  bleeding, then wrote the real fix once the pressure was off instead of shipping something rushed."]
-- **R:** [The real outcome, a number if you have one, and what changed afterward. Example shape: "The
-  launch went ahead on schedule, and I added the check that would have caught the problem earlier, so
-  that specific failure hasn't come back since."]
+  you're generalizing. Usually the longest of the four. Example shape: "I went through the log
+  hour by hour, matched the drift to the noon restock when the door stayed open, moved the stock to the
+  backup fridge, then rewrote the restock steps once the pressure was off."]
+- **R:** [The real outcome, a number if you have one, and what changed afterward. Example shape: "We
+  passed the inspection, and the new restock step has kept the fridge in range since."]
 
 **How to tell it:** [Pacing and emphasis notes. Example: "Spend most of your time in A, not S.
 Interviewers have heard a hundred crisis setups and want to know what YOU actually did, not how bad

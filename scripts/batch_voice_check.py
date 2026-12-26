@@ -4,7 +4,7 @@
 This file used to hold the cross-file SAMENESS detectors (a shared opening skeleton, a verbatim
 sentence reused across dossiers). They were removed along with every other writing-style check:
 style detectors taught writers to write to the checker. How writing sounds is owned by
-knowledge-base/17-writing.md, and its gate is a read-aloud plus a fresh-reviewer pass, not a script.
+knowledge-base/17-writing.md; the writer writes once and no judge or style gate runs.
 
 What stays, because other scripts use it and none of it is style:
   - referral_messages(text, dossier): every drafted note and DM in a referrals.md, with its sent state.
@@ -350,8 +350,8 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if "--selftest" in argv:
         return selftest()
-    print("batch_voice_check: retired as a gate; nothing checked. Voice is judged by a read-aloud and a "
-          "fresh reviewer against knowledge-base/17-writing.md.")
+    print("batch_voice_check: retired as a gate; nothing checked. The writer writes once, and nothing "
+          "reviews how it sounds (see knowledge-base/17-writing.md).")
     return 0
 
 

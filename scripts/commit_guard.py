@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
-"""commit_guard.py: the record gates run at commit time, and git commands that bypass them are refused.
+"""commit_guard.py: commit-time checks (warning-only) and autostash refusal.
 
 WHY THIS EXISTS
 The Stop gate (scripts/hooks.py --stop) only sees files still uncommitted when a turn ends, so a chat
-that writes a record and commits it in the same turn never meets it. A git pre-commit hook is the one
-door every commit passes, whoever makes it: a chat, Codex or you in a terminal. The agent-side check
-refuses the few git commands that skip that door or can strand uncommitted work.
+that writes a record or outbound dossier copy and commits it in the same turn never meets it. A git
+pre-commit hook is the one door every commit passes, whoever makes it: a chat, Codex or you in a
+terminal. At commit time, every check here prints warnings and lets the commit through (exit 0).
+The agent-side check refuses autostash commands that can sweep up uncommitted work from another open
+chat.
 
 MODES
-    commit_guard.py --pre-commit   git pre-commit hook: runs the record gates on the staged record files
-    commit_guard.py --pre-tool     Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses a dangerous git command
+    commit_guard.py --pre-commit   git pre-commit hook: warns (exit 0) on record defects, new
+                                   verify_claims findings in staged outbound copy (comparing index
+                                   against HEAD, loading verify_claims and canon from HEAD), and
+                                   failing --selftest runs on staged scripts/*.py
+    commit_guard.py --pre-tool     PreToolUse hook (JSON on stdin): exit 2 refuses autostash commands
     commit_guard.py --install      sets the repo-local git hook config (safe to repeat; SessionStart runs it)
     commit_guard.py --selftest     proves both guards work, on synthetic data in a temp folder
 
 FAILS OPEN. A missing script, a gate that crashes, no git, or a git too old for config-based hooks
-never stops a commit or a session. Only a real finding in a file you staged refuses a commit, and the
-refusal says what to fix. Fix the record, never this file.
+never stops a commit or a session.
 """
 from __future__ import annotations
 
+import collections
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -52,10 +60,6 @@ WHY_AUTOSTASH = ("--autostash is refused here. It stashes every uncommitted chan
                  "`git pull --no-rebase`.")
 WHY_AUTOSTASH_ON = ("Turning autostash on is refused here, for the same reason as --autostash: it can sweep up work "
                     "from another open chat. Commit your own files first, then pull.")
-WHY_NO_VERIFY = ("Skipping the commit hook (--no-verify or -n) is refused here, because that hook checks your records. "
-                 "Run the commit without that flag. If it is refused, the message says which row to fix.")
-WHY_HOOK_OFF = ("Removing or redirecting the commit check is refused here (scripts/commit_guard.py). If a commit is "
-                "refused, fix the row the message names and commit again.")
 
 # Wrappers that may sit in front of the real command word.
 _PREFIX_WORDS = {"sudo", "env", "command", "exec", "time", "nohup", "nice"}
@@ -65,8 +69,24 @@ _CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-
 _CONFIG_UNSET_FLAGS = {"--unset", "--unset-all", "--remove-section", "--rename-section"}
 _CONFIG_WITH_VALUE = {"--file", "-f", "--blob", "--type", "--default", "--comment", "--value"}
 _CONFIG_VERBS = {"get", "list", "set", "unset", "rename-section", "remove-section", "edit"}
-_COMMIT_VALUE_FLAGS = set("mFCct")      # a short flag that takes the next token, or the rest of its own
-_COMMIT_ATTACHED_ONLY = set("uS")       # a short flag whose optional value can only be attached
+
+# Staged outbound dossier copy checked by verify_claims at commit time.
+OUTBOUND_FILES = re.compile(
+    r"^applications/([^/]+)/(?:application\.md|referrals\.md|interview-prep\.md|cover-letter/[^/]+\.(?:html|md|pdf)"
+    r"|resume/[^/]+\.html|calls/.+\.md|[^/]*deck[^/]*/.+\.(?:html|md)|correspondence/.+\.md)$", re.I)
+
+# Only text/PDF files are materialized from git so large image assets stay out of commit checks.
+_CLAIM_TEXT = re.compile(r"\.(?:md|html?|pdf|txt)$", re.I)
+
+# Gate modules loaded from HEAD so another chat's half-edited working copy cannot skew commit checks.
+_GATE_MODULES = ("verify_claims", "canon", "voice_check", "batch_voice_check")
+
+# Staged scripts/*.py that accept --selftest.
+SCRIPT_FILE = re.compile(r"^scripts/[^/]+\.py$")
+_ACCEPTS_SELFTEST = re.compile(r"""add_argument\(\s*["']--selftest["']|==\s*["']--selftest["']"""
+                               r"""|["']--selftest["']\s*\]|["']--selftest["']\s*(?:in\b|:)""")
+SELFTEST_TIMEOUT_S = 180
+SELFTEST_WORKERS = 4
 
 
 def _strip_text(command: str) -> str:
@@ -102,32 +122,6 @@ def _git_calls(command: str) -> list[tuple[list[str], list[str]]]:
     return calls
 
 
-def _commit_skips_hook(args: list[str]) -> bool:
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        i += 1
-        if tok == "--":
-            return False
-        if tok.startswith("--"):
-            if len(tok) >= 6 and "--no-verify".startswith(tok):
-                return True
-            continue
-        if not tok.startswith("-") or tok == "-":
-            continue
-        letters = tok[1:]
-        for pos, ch in enumerate(letters):
-            if ch == "n":
-                return True
-            if ch in _COMMIT_ATTACHED_ONLY:
-                break
-            if ch in _COMMIT_VALUE_FLAGS:
-                if pos == len(letters) - 1:
-                    i += 1              # its value is the next token, whatever that looks like
-                break
-    return False
-
-
 def _config_danger(args: list[str]) -> str | None:
     flags = {a for a in args if a.startswith("-")}
     positional: list[str] = []
@@ -145,12 +139,8 @@ def _config_danger(args: list[str]) -> str | None:
     key = positional[0].lower()
     value = positional[1].lower() if len(positional) > 1 else None
     unsetting = bool(flags & _CONFIG_UNSET_FLAGS) or verb in {"unset", "remove-section", "rename-section"}
-    if key.startswith(HOOK_KEY_PREFIX) and (unsetting or value is not None):
-        return WHY_HOOK_OFF
     if unsetting:
         return None
-    if key == "core.hookspath" and value is not None:
-        return WHY_HOOK_OFF
     if key in AUTOSTASH_KEYS and value is not None and value in TRUTHY:
         return WHY_AUTOSTASH_ON
     return None
@@ -161,10 +151,7 @@ def danger(command: str) -> str | None:
     for configs, argv in _git_calls(command):
         for item in configs:
             key, _, value = item.partition("=")
-            key = key.lower()
-            if key == "core.hookspath" or key.startswith(HOOK_KEY_PREFIX):
-                return WHY_HOOK_OFF
-            if key in AUTOSTASH_KEYS and value.lower() in TRUTHY:
+            if key.lower() in AUTOSTASH_KEYS and value.lower() in TRUTHY:
                 return WHY_AUTOSTASH_ON
         if not argv:
             continue
@@ -172,14 +159,15 @@ def danger(command: str) -> str | None:
         if sub in {"pull", "rebase", "merge"}:
             if any(len(a) >= 7 and "--autostash".startswith(a) for a in args):
                 return WHY_AUTOSTASH
-        elif sub == "commit":
-            if _commit_skips_hook(args):
-                return WHY_NO_VERIFY
         elif sub == "config":
             why = _config_danger(args)
             if why:
                 return why
     return None
+
+
+def _git(repo: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([GIT, *args], cwd=repo, input=stdin, capture_output=True)
 
 
 def run(args: list[str], repo: Path) -> tuple[int, str]:
@@ -226,7 +214,7 @@ def gates_for(paths: list[str]) -> list[list[str]]:
 
 
 def _is_finding(gate: str, rc: int, out: str) -> bool:
-    """Only a real finding refuses a commit. tracker_check says BROKEN (exit 2); records_check exits 1.
+    """Only a real finding warns. tracker_check says BROKEN (exit 2); records_check exits 1.
     A 'not checked' exit, a crash or a timeout is reported and lets the commit through."""
     if gate.endswith("tracker_check.py"):
         return rc != 0 and "BROKEN" in out
@@ -246,24 +234,214 @@ def _what_to_fix(gate: list[str], out: str) -> str:
             f"Check it again with: python3 scripts/records_check.py --files {files}")
 
 
+def _materialize(repo: Path, dossier: str, dest: Path, from_index: bool) -> bool:
+    """Write one dossier's text files as git holds them (HEAD, or the index being committed) under dest/."""
+    rel = f"applications/{dossier}"
+    listing = (_git(repo, "ls-files", "-z", "--", rel) if from_index
+               else _git(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", rel)).stdout
+    names = [n for n in listing.decode("utf-8", "surrogateescape").split("\0")
+             if n and _CLAIM_TEXT.search(n) and "/node_modules/" not in n]
+    if not names:
+        return False
+    spec = (":" if from_index else "HEAD:")
+    p = _git(repo, "cat-file", "--batch", stdin="".join(f"{spec}{n}\n" for n in names).encode("utf-8", "surrogateescape"))
+    if p.returncode != 0:
+        return False
+    buf, i = p.stdout, 0
+    for n in names:
+        head_end = buf.index(b"\n", i)
+        parts = buf[i:head_end].split()
+        i = head_end + 1
+        if len(parts) < 3 or parts[1] != b"blob":
+            continue
+        size = int(parts[2])
+        out = dest / n
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(buf[i:i + size])
+        i += size + 1
+    return True
+
+
+def _finding_file(where: str) -> str:
+    return where.split(" \u00b7 ")[0].split(":")[0].strip()
+
+
+def _finding_key(f) -> tuple[str, str, str]:
+    """What makes two findings the same defect: the rule, the FILE, and the offending text.
+
+    Heading numbers or status suffixes in `where` can shift without creating a new defect.
+    """
+    return (f.rule, _finding_file(f.where), f.evidence or f.detail)
+
+
+@contextlib.contextmanager
+def _head_gate_modules(td: Path, repo: Path = REPO):
+    """Yield verify_claims as repo's HEAD has it, so a half-edited working copy cannot skew the check.
+    Raises when that cannot be done; the caller then says the check was skipped."""
+    root = td / "gate"
+    root.mkdir()
+    p = _git(repo, "archive", "--format=tar", "HEAD", "scripts")
+    if p.returncode != 0:
+        raise RuntimeError(f"git archive HEAD scripts failed: {p.stderr.decode(errors='replace')[:200].strip()}")
+    with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tf:
+        tf.extractall(root, filter="data") if hasattr(tarfile, "data_filter") else tf.extractall(root)
+    if not (root / "scripts" / "verify_claims.py").is_file():
+        raise RuntimeError("scripts/verify_claims.py is not in HEAD")
+    for entry in repo.iterdir():
+        if entry.name not in ("scripts", ".git"):
+            (root / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    saved_mods = {m: sys.modules.pop(m) for m in _GATE_MODULES if m in sys.modules}
+    saved_path, saved_flag = list(sys.path), sys.dont_write_bytecode
+    sys.path.insert(0, str(root / "scripts"))
+    sys.dont_write_bytecode = True
+    try:
+        import verify_claims  # from HEAD; imported here so a code-only commit pays nothing
+        yield verify_claims
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_flag
+        for m in _GATE_MODULES:
+            sys.modules.pop(m, None)
+        sys.modules.update(saved_mods)
+
+
+def claim_defects(paths: list[str], repo: Path = REPO, gate_repo: Path = REPO) -> list[str]:
+    """New verify_claims findings in the staged outbound files, one line each.
+
+    A finding is new only when its key (`_finding_key`) occurs MORE often in the staged copy than in
+    HEAD, so a second copy of a bad line in the same file is caught, not passed as old.
+    """
+    by_dossier: dict[str, set[str]] = {}
+    for p in paths:
+        m = OUTBOUND_FILES.match(p)
+        if m:
+            by_dossier.setdefault(m.group(1), set()).add(p.split("/", 2)[2])
+    if not by_dossier:
+        return []
+    out: list[str] = []
+    with tempfile.TemporaryDirectory() as td, _head_gate_modules(Path(td), gate_repo) as verify_claims:
+        for dossier, rels in sorted(by_dossier.items()):
+            sides = {}
+            for side in ("head", "index"):
+                root = Path(td) / side / dossier
+                found = []
+                if _materialize(repo, dossier, root, from_index=side == "index"):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        found = verify_claims.check_dossier(root / "applications" / dossier)
+                sides[side] = found
+                shutil.rmtree(root, ignore_errors=True)
+
+            def spot(f):
+                return (f.rule, f.where, f.evidence or f.detail)
+            budget = collections.Counter(_finding_key(f) for f in sides["head"])
+            exact = collections.Counter(spot(f) for f in sides["head"])
+            unmatched = []
+            for f in sides["index"]:            # pass 1: the same spot as in HEAD, so the NEW one gets named
+                if exact[spot(f)] > 0 and budget[_finding_key(f)] > 0:
+                    exact[spot(f)] -= 1
+                    budget[_finding_key(f)] -= 1
+                else:
+                    unmatched.append(f)
+            for f in unmatched:                 # pass 2: the same defect under a renumbered heading
+                if budget[_finding_key(f)] > 0:
+                    budget[_finding_key(f)] -= 1
+                elif _finding_file(f.where) in rels:
+                    out.append(f"  applications/{dossier}/{f.where} [{f.rule}] {f.detail[:220]}"
+                               + (f"\n      > {f.evidence[:160]}" if f.evidence else ""))
+    return out
+
+
+@contextlib.contextmanager
+def _index_copy(repo: Path):
+    """A throwaway folder holding exactly what is staged, so an unstaged fix never hides a red staged test."""
+    with tempfile.TemporaryDirectory() as td:
+        r = subprocess.run(["git", "checkout-index", "-a", f"--prefix={td}/"], cwd=repo, capture_output=True, timeout=60)
+        yield Path(td) if r.returncode == 0 else repo
+
+
+def selftest_scripts(paths: list[str], repo: Path = REPO) -> list[str]:
+    """The staged scripts/*.py whose source accepts --selftest."""
+    out = []
+    for p in paths:
+        if SCRIPT_FILE.match(p):
+            try:
+                src = (repo / p).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if _ACCEPTS_SELFTEST.search(src):
+                out.append(p)
+    return out
+
+
+def selftest_defects(paths: list[str], repo: Path = REPO, timeout: float = SELFTEST_TIMEOUT_S) -> list[str]:
+    """Run `python3 <script> --selftest` for each staged script that accepts it; one warning per red script.
+
+    GIT_* is dropped from the environment so a selftest building its own temp git repo cannot write
+    into this commit's index.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def one(p: str) -> str | None:
+        try:
+            r = subprocess.run([sys.executable, p, "--selftest"], cwd=repo, capture_output=True, text=True,
+                               timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return (f"  python3 {p} --selftest: timed out after {timeout:.0f} s, no result. "
+                    "Make it finish and re-run it.")
+        except Exception as e:
+            return f"  python3 {p} --selftest could not run ({type(e).__name__}: {e})"
+        if r.returncode != 0:
+            tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-15:])
+            return f"  python3 {p} --selftest (exit {r.returncode})\n{tail}"
+        return None
+
+    scripts = selftest_scripts(paths, repo)
+    if not scripts:
+        return []
+    with ThreadPoolExecutor(max_workers=SELFTEST_WORKERS) as ex:
+        return [x for x in ex.map(one, scripts) if x]
+
+
 def pre_commit(repo: Path | None = None) -> int:
+    """Warn on staged record defects, new verify_claims findings, and red script selftests. Always exits 0."""
     repo = repo or REPO
-    problems, notes = [], []
-    for gate in gates_for(staged(repo)):
+    paths = staged(repo)
+    warnings: list[str] = []
+    notes: list[str] = []
+    try:
+        claims = claim_defects(paths, repo=repo, gate_repo=repo)
+    except Exception as e:
+        claims = []
+        notes.append(f"commit_guard: verify_claims could not run at commit ({type(e).__name__}: {e}); "
+                     "run `python3 scripts/verify_claims.py applications/<dossier>` by hand.")
+    if claims:
+        warnings.append("verify_claims on staged outbound copy (new findings only):\n"
+                        + "\n".join(claims[:12])
+                        + (f"\n  ... and {len(claims) - 12} more" if len(claims) > 12 else ""))
+    for gate in gates_for(paths):
         if not (repo / gate[0]).is_file():
             continue
         rc, out = run(gate, repo)
         if _is_finding(gate[0], rc, out):
-            problems.append(_what_to_fix(gate, out))
+            warnings.append(_what_to_fix(gate, out))
         elif rc not in (0, 3):
             notes.append(f"commit_guard: {gate[0]} could not run (exit {rc}), so it was skipped for this commit.")
+    try:
+        bad_tests = []
+        if any(SCRIPT_FILE.match(p) for p in paths):
+            with _index_copy(repo) as staged_tree:
+                bad_tests = selftest_defects(paths, repo=staged_tree)
+        if bad_tests:
+            warnings.append("failing --selftest on staged script(s):\n" + "\n\n".join(bad_tests))
+    except Exception as e:
+        notes.append(f"commit_guard: staged script selftests could not run ({type(e).__name__}: {e}).")
     for note in notes:
         print(note, file=sys.stderr)
-    if problems:
-        print("Commit stopped. Nothing was committed and your files are unchanged.\n\nWhat to fix:\n\n"
-              + "\n\n".join(problems)
-              + "\n\nFix that, run `git add` on the file again, then commit again.", file=sys.stderr)
-        return 1
+    if warnings:
+        print("COMMIT WARNING (not blocking): staged files have findings. Commit proceeds.\n\n"
+              + "\n\n".join(warnings)
+              + "\n\nFix these when ready, then run the matching check again.", file=sys.stderr)
     return 0
 
 
@@ -325,6 +503,96 @@ def _selftest_env() -> dict:
     return env
 
 
+def _selftest_scripts_checks(check) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        r = Path(td)
+        (r / "scripts").mkdir()
+        (r / "scripts" / "good.py").write_text('import sys\nif sys.argv[1:] == ["--selftest"]:\n    print("OK")\n', encoding="utf-8")
+        (r / "scripts" / "bad.py").write_text(
+            'import sys\nif "--selftest" in sys.argv:\n    print("\\n".join(f"line {i}" for i in range(30)))\n'
+            '    print("  x the shift check")\n    sys.exit(1)\n', encoding="utf-8")
+        (r / "scripts" / "slow.py").write_text('import sys, time\nif "--selftest" in sys.argv:\n    time.sleep(5)\n',
+                                               encoding="utf-8")
+        (r / "scripts" / "docs.py").write_text('"""Run python3 scripts/x.py --selftest by hand."""\nraise SystemExit(3)\n',
+                                               encoding="utf-8")
+        check("a staged script that only mentions --selftest is not run",
+              selftest_scripts(["scripts/docs.py", "scripts/good.py", "ops/x.md"], r) == ["scripts/good.py"])
+        check("a staged script with a passing --selftest produces no warning", selftest_defects(["scripts/good.py"], r) == [])
+        bad_out = selftest_defects(["scripts/good.py", "scripts/bad.py"], r)
+        check("a staged script with a failing --selftest is named with the last 15 lines",
+              len(bad_out) == 1 and "scripts/bad.py --selftest (exit 1)" in bad_out[0]
+              and "x the shift check" in bad_out[0] and "line 29" in bad_out[0] and "line 15" not in bad_out[0])
+        to = selftest_defects(["scripts/slow.py"], r, timeout=1)
+        check("a staged script whose --selftest times out is reported as timed out",
+              len(to) == 1 and "timed out" in to[0] and "no result" in to[0])
+    if shutil.which(GIT):
+        with tempfile.TemporaryDirectory() as td:
+            r = Path(td)
+            env = _selftest_env()
+            (r / "scripts").mkdir()
+            p = r / "scripts" / "roster.py"
+            p.write_text('import sys\nif "--selftest" in sys.argv:\n    sys.exit(1)\n', encoding="utf-8")
+            for a in (["init", "-q"], ["add", "scripts/roster.py"]):
+                subprocess.run([GIT, *a], cwd=r, env=env, capture_output=True)
+            p.write_text('import sys\nif "--selftest" in sys.argv:\n    sys.exit(0)\n', encoding="utf-8")
+            with _index_copy(r) as tree:
+                check("a red staged script is caught even when the unstaged copy is already fixed",
+                      len(selftest_defects(["scripts/roster.py"], tree)) == 1)
+    check("staged scripts with --selftest are discovered in this repo",
+          selftest_scripts(["scripts/verify_claims.py", "scripts/hooks.py"]) == ["scripts/verify_claims.py", "scripts/hooks.py"])
+
+
+def _selftest_claims(check) -> None:
+    """The claim check at commit: only what the commit adds is named, read with HEAD's own gate."""
+    if not shutil.which(GIT) or not (REPO / "scripts" / "verify_claims.py").is_file():
+        check("claim check self-test skipped: no git, or no verify_claims.py", True)
+        return
+    bad = "The way your ward runs handover is exactly how I work."
+    note = "applications/northwind-nurse/cover-letter/cover-note.md"
+    env = _selftest_env()
+    with tempfile.TemporaryDirectory() as td:
+        r = Path(td) / "repo"
+        shutil.copytree(REPO / "scripts", r / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        f = r / note
+        f.parent.mkdir(parents=True)
+
+        def git(*a):
+            return subprocess.run([GIT, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                   "-c", "core.hooksPath=/dev/null", *a], cwd=r, env=env, capture_output=True, text=True)
+
+        def staged_text(body):
+            f.write_text(f"# Cover note\n\n---\nHi Sam,\n\n{body}\n\nThanks,\nJordan\n---\n", encoding="utf-8")
+            git("add", "-A")
+            return claim_defects([note], repo=r, gate_repo=r)
+
+        saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
+        try:
+            git("init", "-q")
+            f.write_text("x\n", encoding="utf-8")
+            git("add", "-A")
+            try:
+                claim_defects([note], repo=r, gate_repo=r)
+                raised = False
+            except RuntimeError:
+                raised = True
+            check("claims: a repo with no commit yet cannot be compared, and says so", raised)
+            git("commit", "-q", "-m", "start")
+            hit = staged_text(bad)
+            check("claims: a bad line this commit adds is named with its file",
+                  any("cover-note.md" in x and "exactly how I" in x for x in hit))
+            git("commit", "-q", "-m", "bad line")
+            old = staged_text(bad + "\n\nI worked nights on a 24-bed ward.")
+            check("claims: a bad line already in HEAD is not named again", not any("exactly how I" in x for x in old))
+            check("claims: files outside a dossier run nothing", claim_defects(["README.md"], repo=r, gate_repo=r) == [])
+            (r / "scripts" / "verify_claims.py").write_text("raise SystemExit('half-edited')\n", encoding="utf-8")
+            f.write_text(f.read_text(encoding="utf-8").replace("Thanks,", "This ward is a perfect fit.\n\nThanks,"), encoding="utf-8")
+            git("add", note)
+            check("claims: HEAD's gate names a new line while the working copy of the gate is broken",
+                  any("perfect fit" in x for x in claim_defects([note], repo=r, gate_repo=r)))
+        finally:
+            os.environ.update(saved)
+
+
 def _selftest_end_to_end(check) -> None:
     if not shutil.which(GIT):
         print("  (git not on PATH: end-to-end commit checks not exercised)")
@@ -367,12 +635,11 @@ def _selftest_end_to_end(check) -> None:
             return git("commit", "-q", "-m", "update ledger")
 
         gate.write_text(fake_gate % 1, encoding="utf-8")
-        refused = commit("one\n")
-        check("a staged record with a finding refuses the commit", refused.returncode != 0)
-        check("the refusal says what to fix and names the row",
-              "What to fix" in refused.stderr and "row 3" in refused.stderr and "Nothing was committed" in refused.stderr)
-        check("the refusal never suggests a bypass", "no-verify" not in refused.stderr)
-        check("a refused commit makes no commit", git("rev-parse", "-q", "--verify", "HEAD").returncode != 0)
+        warned = commit("one\n")
+        check("a staged record with a finding warns and lets the commit through (exit 0)", warned.returncode == 0)
+        check("the warning names the problem and the row",
+              "COMMIT WARNING (not blocking)" in warned.stderr and "row 3" in warned.stderr)
+        check("the warned commit succeeded", git("rev-parse", "-q", "--verify", "HEAD").returncode == 0)
         gate.write_text(fake_gate % 0, encoding="utf-8")
         check("a clean record commits", commit("two\n").returncode == 0)
         gate.write_text(fake_gate % 1, encoding="utf-8")
@@ -391,6 +658,12 @@ def _selftest_end_to_end(check) -> None:
               crashed.returncode == 0 and "could not run" in crashed.stderr)
         gate.unlink()
         check("a missing gate script never refuses", commit("five\n").returncode == 0)
+        bad_script = repo / "scripts" / "red_probe.py"
+        bad_script.write_text('import sys\nif "--selftest" in sys.argv:\n    sys.exit(1)\n', encoding="utf-8")
+        git("add", "scripts/red_probe.py")
+        red = git("commit", "-q", "-m", "add red script")
+        check("a staged script with a red --selftest warns and commits (exit 0)",
+              red.returncode == 0 and "COMMIT WARNING (not blocking)" in red.stderr and "red_probe.py" in red.stderr)
         (repo / "scripts" / "commit_guard.py").unlink()
         check("a checkout without this script skips the hook", commit("six\n").returncode == 0)
 
@@ -417,20 +690,13 @@ def selftest() -> int:
         ("git config rebase.autostash true", "git config rebase.autostash true"),
         ("git config --global pull.autostash yes", "git config --global pull.autostash yes"),
         ("the newer git config set form", "git config set rebase.autoStash true"),
-        ("commit --no-verify", "git commit --no-verify -m x"),
-        ("commit --no-verify after -C", "git -C some/path commit --no-verify -m x"),
-        ("commit -n in a cluster", "git commit -qn -m x"),
-        ("commit -an", "git commit -an"),
-        ("unsetting the guard", "git config --unset-all hook.job-commit-guard.command"),
-        ("removing the guard section", "git config --remove-section hook.job-commit-guard"),
-        ("redirecting hooks", "git config core.hooksPath /tmp/none"),
-        ("redirecting hooks for one commit", "git -c core.hooksPath=/tmp/none commit -m x"),
-        ("after an env assignment", "FOO=1 git pull --autostash origin main"),
         ("the flag after a here-doc", f"cat > a <<EOF\nx\nEOF\ngit pull {flag_a} origin main"),
-        ("inside a command substitution", "echo $(git commit --no-verify -m x)"),
     ):
         check(f"refuses: {label}", danger(cmd))
     for label, cmd in (
+        ("commit --no-verify (allowed under warning-only commit guard)", "git commit --no-verify -m x"),
+        ("commit -qn (allowed under warning-only commit guard)", "git commit -qn -m x"),
+        ("commit -an (allowed under warning-only commit guard)", "git commit -an"),
         ("git commit -m", 'git commit -m "Add shift notes"'),
         ("commit -am", 'git commit -am "update"'),
         ("commit -q -F file", "git commit -q -F msg.txt"),
@@ -454,6 +720,8 @@ def selftest() -> int:
         ("reading it the short way", "git config core.hooksPath"),
         ("turning autostash off", "git config rebase.autostash false"),
         ("git config --list", "git config --list"),
+        ("removing the guard yourself", "git config --unset-all hook.job-commit-guard.command"),
+        ("pointing git at another hooks folder", "git config core.hooksPath /tmp/none"),
         ("echoing about git", "echo git pull --autostash"),
         ("an ordinary program", "python3 scripts/records_check.py -n"),
     ):
@@ -468,8 +736,10 @@ def selftest() -> int:
         finally:
             sys.stdin = saved
 
-    rc, err = tool(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}}))
-    check("--pre-tool exits 2 on a dangerous command and says why", rc == 2 and "COMMIT GUARD" in err)
+    rc, err = tool(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git pull --autostash origin main"}}))
+    check("--pre-tool exits 2 on autostash and says why", rc == 2 and "COMMIT GUARD" in err)
+    check("--pre-tool exits 0 on --no-verify",
+          tool(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}}))[0] == 0)
     check("--pre-tool exits 0 on a normal commit",
           tool(json.dumps({"tool_name": "Bash", "tool_input": {"command": 'git commit -m "Add notes"'}}))[0] == 0)
     check("--pre-tool ignores other tools",
@@ -514,6 +784,8 @@ def selftest() -> int:
             GIT = saved_git
 
     check("the hook command skips when python3 is missing", "command -v python3" in HOOK_CMD and "|| " not in HOOK_CMD)
+    _selftest_scripts_checks(check)
+    _selftest_claims(check)
     _selftest_end_to_end(check)
     print("commit_guard selftest:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

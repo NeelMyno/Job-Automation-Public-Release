@@ -1,5 +1,5 @@
 <!--
-This is file ★4 of 4, required before any form-filling. It is the literal autofill database: every
+This is file ★3 of 3, required before any form-filling. It is the literal autofill database: every
 exact value an agent may type into a real application form. The rule that makes this safe: if a
 value isn't here, the agent asks you.
 
@@ -29,33 +29,46 @@ exact key names. Don't rename the keys in that block. Everything else in this fi
 | First name | [ ] |
 | Last name | [ ] |
 | Preferred name | [ ] |
+| Pronouns | [ ] (optional; blank means leave blank or ask once) |
 | Email | [ ] |
 | Phone | [ ] |
+| Alternate phone | [ ] (optional) |
+| Professional title (current title / headline) | [ ] |
 | Current address | [ ] (or "prefer not to list a street address; city/state only") |
+| Location (state/region vs city/ZIP) | [ ] (e.g. state only unless a field requires city or ZIP) |
+| School (and picker fallback) | [ ] (e.g. plain school name; if missing from picker, choose Other and type it) |
+| Field of study (and picker fallback) | [ ] (e.g. closest listed field if exact major is absent) |
+| Preferred work environment | [ ] (order, e.g. on-site, hybrid, remote) |
 | Willing to relocate | [ ] |
 | Earliest start date | [ ] (most people should put "immediately" here unless something genuinely blocks it) |
 | City and time zone | [ ] (e.g. "Springfield, Central Time"; answer 5.9 below is built from this) |
 
+On any form prefilled from a saved candidate profile or résumé parser, check every step against
+this table and `knowledge-base/00-facts.md`, fix stale values, and note each fix in the dossier.
+
 ## 1b. Work history / experience entries (any form with an Experience or Work History section)
 
-- **Entries are the roles on your current résumé (`resume/resume.html`), in its order, one entry per
-  title.** Company, title, location and dates exactly as the résumé prints them. Never merge titles,
-  never round a date. Any row a form's résumé parser added
-  that the résumé doesn't have is deleted first.
+- **Entries are the roles on the dossier's tailored résumé (`<dossier>/resume/resume.html`, or
+  `resume/resume.html` when untailored), in its order.** Company, title, location and dates exactly
+  as the résumé prints them. Default is one entry per title; if you prefer one entry per employer
+  on forms, state each earlier title and its exact dates in the description. Never merge dates or
+  round a date. Any row a form's résumé parser added that the résumé doesn't have is deleted first.
 - **Each description box is that role's résumé bullets, verbatim, every one.** Never a summary, a
   rewrite or a one-liner. A box with a character limit gets whole bullets, as many as fit, at least
   two; cut whole bullets from the end, never words. An earlier title at the same employer may carry
   the one-line pointer the script below prints, or the same bullets when the form shows one entry.
-- **Print them:** `python3 scripts/work_history_check.py --print` reads them live from the résumé.
-  **Gate:** `python3 scripts/work_history_check.py --live <form_answers output>` before a form with
-  work-history boxes is handed over. Record every entry and its description in the dossier's "as
-  filled" block.
+- **Print them:** `python3 scripts/fill_ready.py bullets <dossier>` reads them live from the
+  dossier's résumé. **Gate:** `python3 scripts/fill_ready.py handover <dom.json> --dossier <d>`
+  before a form with work-history boxes is handed over. Record every entry and its description in
+  the dossier's "as filled" block.
 
 ## 2. Links
 
 | Field | Value |
 |---|---|
 | Portfolio / personal site | [ ] |
+| Portfolio / work-sample PDF file | [ ] (optional path to a local PDF if you attach one; show real work in it, not only links) |
+| Project / work-sample link | [ ] (rule: pick the link for the specific project the form's answers actually discuss; checked by `fill_ready.py handover`) |
 | LinkedIn | [ ] |
 | GitHub | [ ] |
 | Other | [ ] |
@@ -100,6 +113,12 @@ Two optional lines the gate also reads (leave them out until you need them):
                 follows the question AS PRINTED, not the class it resembles. Phrases are separated
                 by `;` and matched (case-insensitive) against the question text only.
                     wording: [phrase one]; [phrase two] => [YES/NO] | [reason]
+                Without quotes, a phrase also counts inside a longer question. In double quotes it
+                stands for that one whole question and nothing else, which is the safe way to record
+                a question met on one form. For a list of options, quote the question and the option
+                you picked, both as printed:
+                    wording: "[question]"; "[option]" => YES | [reason]
+                When handover stops on such a question, it prints the line to add.
                 Record every such wording in the "Other wordings" table below as well, so a person
                 reading this file sees it too.
 -->
@@ -156,10 +175,11 @@ form has a field that asks for one: a form with a plain Yes/No radio button gets
 <!-- Fill in the ones that are true for you; delete any that don't apply. Add your own if a
 different question keeps recurring across applications. -->
 
-Each reusable answer below names where its facts come from (a `knowledge-base/` file or a repo
-artifact). How any of them sounds is owned by `knowledge-base/17-writing.md`. When one wave reuses
-the same answer across several forms, run `python3 scripts/voice_check.py --sendable` on the final
-text of each.
+Each reusable answer below holds **facts to use**, not text to paste word for word (except any
+entry you explicitly mark fixed wording, such as KB-12 §5.7), and names where its facts come from (a
+`knowledge-base/` file or a repo artifact). How any of them sounds is owned by
+`knowledge-base/17-writing.md`. When one wave reuses the same facts across several forms, run
+`python3 scripts/voice_check.py --sendable` on the final text of each.
 
 ### 5.1 "Why this company?" and "Why you?" are two different questions
 **Written fresh per company, never templated.** If the agent has not read the primary job posting
@@ -182,8 +202,8 @@ fine when it is the reason ("I've spent six years on night shifts and want a uni
 properly"); a list of things you did is not. If no reason on record fits, say the plain true thing and
 stop. Two to four sentences. Then read it
 back: if the company's name were swapped for another, would it still work? Then it says nothing.
-Does it tell them what you did? Then it answers the other question. `scripts/why_check.py` blocks that
-second failure.
+Does it tell them what you did? Then it answers the other question. This rule is checked by the
+writer instructions and the honesty review.
 
 ### 5.1b Why YOU
 
@@ -198,7 +218,7 @@ it happened. A label that asks both gets one sentence of each, the why-them sent
 [Same as 5.1a.]
 
 ### 5.3 "Tell us about yourself"
-[Same.]
+[Same as 5.1b.]
 
 ### 5.4 A cover-letter-length free text (marked "never reusable" on purpose; write fresh each time)
 [Note here that this one should never be templated, so an agent doesn't try to reuse old copy.]
@@ -210,13 +230,24 @@ it happened. A label that asks both gets one sentence of each, the why-them sent
 | [e.g. "Have you previously worked at/consulted for this company?"] | [ ] |
 | [e.g. "Are you subject to any non-compete?"] | [ ] |
 
-### 5.6 Optional free-text fields ("About you", "Anything else we should know", "Additional context")
-**Always fill these; never leave one blank.** Relevant extra information helps and never hurts, and
-an empty optional box is a missed chance to say the one thing the rest of the form had no room for.
-The same bar as 5.1 applies: grounded, specific to this company, worth reading, never a recital of
-the posting. A box that asks why you want them follows 5.1a. Write it per `knowledge-base/17-writing.md`. Never use it to volunteer a
-work-authorization answer the form did not ask for (section 3 of this file, "When to mention it at all").
-[Your notes, if any, on what you usually want this box to carry.]
+### 5.6 Optional free-text fields: additional-notes boxes vs "About you"
+
+**Always fill these; never leave one blank.** Check the field's exact label first, because two
+kinds of optional box take very different answers:
+
+- **Additional-notes boxes** ("Additional notes", "Additional information", "Additional context",
+  "Anything else we should know?", "Comments", "Message to the team"): keep it **short and casual:
+  1 to 3 sentences, at most 60 words.** Say hello, thank them, or say you would be glad to talk;
+  optional logistics (relocation or start date) and your work-sample link if the form has no field
+  for it are fine. **Do not** put projects, products, employer stories, metrics, digits, a résumé
+  summary, or a fit pitch here. The label decides: an additional-notes box is never a cover-letter
+  slot (`Cover slot: none` when it is the only free-text box on the form). Checked by
+  `scripts/fill_ready.py handover`.
+- **"About you" / "Tell us about yourself"** follows §5.1b. **"Why `<company>`?"** follows §5.1a.
+  Both follow `knowledge-base/17-writing.md`. Never use any optional box to volunteer a
+  work-authorization answer the form did not ask for (section 3 of this file, "When to mention it
+  at all").
+[Your notes, if any, on what you usually want these boxes to carry.]
 
 ### 5.7 "Why are you leaving / why did you leave your current or most recent position?" (reusable, never left blank)
 Use for every reason-for-leaving question ("Reason for leaving", "Why are you looking?", "Why are you
@@ -225,8 +256,9 @@ considering leaving?"). Fill it without asking you each time; if you change the 
 **Canonical answer:** [one or two plain sentences, written once by you or approved by you]
 
 **Rules:** [your own, e.g. how to describe the end of a role that already ended (past tense, never
-"I'm leaving"), whether a reason is ever given, what "Current company" gets if you are between
-roles. Write only what is true; a reason you would not say to an interviewer does not go here.]
+"I'm leaving", on every surface, not only this field), whether a reason is ever given, what
+"Current company" gets if you are between roles. Keep internal exit reasons out of outbound copy;
+write only what is true, and never a reason you would not say to an interviewer.]
 
 ### 5.8 "Your biggest / most measurable outcome in the past 12 months" (reusable, never left blank)
 Use for outcome, achievement and impact essays ("the fastest measurable outcome you delivered",
@@ -258,6 +290,7 @@ A yes/no field ("Are you in <time zone>?") is answered from section 1, not with 
 |---|---|
 | SMS/text updates | [ ] |
 | Email updates | [ ] |
+| Privacy, data-use, retention, AI-use, code-of-conduct, and accuracy checkboxes | [ ] (e.g. "check all routine acknowledgments; stop on unusual waivers") |
 
 ## 5b. EEO / self-identification answers
 
@@ -270,9 +303,15 @@ guess. A field not listed here stays blank on any form.
 | Field | Answer |
 |---|---|
 | Gender | [ ] or "decline to answer" |
+| Pronouns | [ ] or "decline to answer" |
 | Race/ethnicity | [ ] or "decline to answer" |
+| Hispanic/Latino (when only Yes/No offered) | [ ] or "decline to answer" |
+| LGBTQIA+ | [ ] or "decline to answer" |
+| Sexual orientation | [ ] or "decline to answer" |
+| Transgender | [ ] or "decline to answer" |
 | Veteran status | [ ] or "decline to answer" |
 | Disability status | [ ] or "decline to answer" |
+| Reasonable accommodation | [ ] or "decline to answer" |
 
 ## 5c. Standing screening answers
 
@@ -285,6 +324,7 @@ your right to work is never answered here: section 3 owns those.
 | Have you ever worked at, contracted for or interned at this company or its affiliates? | [ ] (usually No, unless the company is on your résumé) |
 | Does a family or household member work at this company? | [ ] |
 | Are you the spouse or partner of someone who serves or served in the U.S. military? | [ ] |
+| Is an immediate family member (partner, spouse, parent, or child) in the military? | [ ] |
 | Do you have U.S. military service? (and any follow-up) | [ ] |
 | Have you ever worked for a federal, state or local government entity? | [ ] |
 | Have you ever been excluded, debarred or suspended from a government program? | [ ] |
@@ -299,8 +339,13 @@ so it is never asked again.
 
 | Question (any close wording) | Answer |
 |---|---|
-| A follow-up that applies only to an answer you didn't give ("If other, please specify", "If yes, give details") | **N/A** |
+| A follow-up that applies only to an answer you didn't give ("If other, please specify", "If yes, give details") | **Blank** (use **N/A** only when the form requires a value) |
 | "Who referred you?", with no referrer who agreed to be named | **N/A** (section 6) |
+| How did you hear about us? | [ ] (e.g. "Company website", "Job board", or ask once) |
+| Languages and fluency | [ ] |
+| Conflict of interest (outside employment, competitor, relative in regulatory role) | [ ] |
+| Drug-screening consent and background-check acknowledgment | [ ] |
+| Willing to travel (domestic / international / % frequency) | [ ] |
 | Preferred name | Section 1 |
 | Current company, if you are between jobs | [ ] |
 | Portfolio or work-sample password | [ ] (delete if you have none) |

@@ -244,6 +244,13 @@ def parse_row(text):
 
 
 class TestTrackerRow(NoNetwork):
+    def test_pay_reaches_the_row(self):
+        """`comp` is the posting's own words; `compK` is whole thousands a year, null when not yearly."""
+        yearly = self._row(comp_text="$65.5K-$80K/yr", comp_min_usd=65500)
+        hourly = self._row(comp_text="$32-$38/hr", comp_min_usd=None)
+        self.assertEqual((yearly["comp"], yearly["compK"]), ("$65.5K-$80K/yr", "65"))
+        self.assertEqual((hourly["comp"], hourly["compK"]), ("$32-$38/hr", None))
+
     def _row(self, **kw):
         m = dict(company="Globex", title="Middle School Teacher", location="Denver, CO",
                  url="https://example.test/1", posted_at="2099-01-05T00:00:00+00:00", remote=None,
@@ -309,6 +316,11 @@ class TestHnTitles(NoNetwork):
                    "to grow as a warehouse associate...")
         self.assertIsNone(hn.parse_comment(self.comment(garbage), self.F))
         self.assertTrue(hn.sentence_like("we are looking for candidates that are excited..."))
+        self.assertTrue(hn.sentence_like("Great team. Apply now"))
+        for title in ("Lead Accountant - St. Louis", "Jr. Analyst", "Nurse, B.S.N. required"):
+            self.assertFalse(hn.sentence_like(title), title)
+        self.assertEqual(hn._match_title("", ["Globex", "Dock Lead"], {"include_title_regex": [r"\bdock\b"]}),
+                         ("regex", "Dock Lead"))
 
     def test_real_role_still_parses(self):
         j = hn.parse_comment(self.comment("Northwind | Senior Warehouse Associate | Remote (US) | Full-time"), self.F)
@@ -319,6 +331,31 @@ class TestHnTitles(NoNetwork):
         j = hn.parse_comment(self.comment(
             "Northwind | Warehouse Associate | we are looking for people who want to build"), self.F)
         self.assertEqual(j["title"], "Warehouse Associate")
+
+    def test_linkedin_url_skipped(self):
+        c = {"id": 9, "text": 'Northwind | Warehouse Associate | Remote | <a href="https://www.linkedin.com/jobs/9">apply</a>',
+             "created_at": "2099-01-01T00:00:00Z"}
+        self.assertIsNone(hn.parse_comment(c, self.F))
+
+    def test_zip_code_location_recognized(self):
+        F = dict(self.F, us_markers=["united states", "us"])
+        self.assertTrue(hn._looks_location("Austin, TX 78701", F))
+
+    def test_multithread_dedupes_and_filters_old_comments(self):
+        since = datetime(2026, 7, 1, tzinfo=timezone.utc)
+        threads = [{"id": "100", "title": "Ask HN: Who is hiring? (August 2026)"},
+                   {"id": "99", "title": "Ask HN: Who is hiring? (July 2026)"}]
+        comments = {
+            "100": [{"id": 1, "text": "Acme | Warehouse Associate | Remote", "created_at": "2026-08-02T00:00:00Z"}],
+            "99": [{"id": 1, "text": "Acme | Warehouse Associate | Remote", "created_at": "2026-08-02T00:00:00Z"},
+                   {"id": 2, "text": "OldCo | Warehouse Associate | Remote", "created_at": "2026-06-20T00:00:00Z"}],
+        }
+        with mock.patch.object(hn, "find_threads", return_value=threads), \
+                mock.patch.object(hn, "fetch_top_level", side_effect=lambda sid, deadline=None: comments[sid]):
+            got, meta = hn.collect(self.F, since=since)
+        self.assertEqual([j["ext_id"] for j in got], ["1"])
+        self.assertEqual(meta["thread_id"], "100,99")
+        self.assertEqual(meta["matched_postings"], 1)
 
 
 class TestWording(NoNetwork):
@@ -595,6 +632,12 @@ class TestRunReport(NoNetwork):
         d = json.loads(out)
         self.assertEqual(d["dropped"]["age"], 1)
         self.assertTrue([h for h in d["hints"] if "--hours 720" in h], d["hints"])
+        old = dict(self.api_job(), posted_at=datetime.now(timezone.utc) - timedelta(days=60))
+        for hours, want in ((720, "--hours 2160"), (2160, None)):  # never the window that was just run
+            older = dict(old, posted_at=datetime.now(timezone.utc) - timedelta(hours=hours + 48))
+            d = json.loads(run_crawl([], dict(self.F, lookback_hours=hours), {"boards": []}, api=[older], hn_jobs=[])[1])
+            said = [h for h in d["hints"] if "run with `--hours" in h]
+            self.assertTrue(want in said[0] if want else not said, d["hints"])
 
     def test_deleted_boards_file_says_missing_and_how_to_restore(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(C, "HERE", Path(tmp)):
@@ -905,6 +948,174 @@ class TestLivenessUrlWithoutScheme(unittest.TestCase):
             (Path(tmp) / "boards.yaml").write_text("boards:\n")
             with mock.patch.object(LV, "HERE", Path(tmp)):
                 self.assertEqual(LV.load_boards_map(), {})
+
+
+class TestCompFlow(NoNetwork):
+    def test_comp_flows_to_json_and_feed(self):
+        j = job("Staff Accountant", "Remote (United States)", company="Acme")
+        j["pay"] = {"ranges": [{"min": 65500, "max": 80000, "currency": "USD", "interval": "year"}], "summary": None}
+        hourly = job("Registered Nurse", "Remote (United States)", company="Globex")
+        hourly["pay"] = {"ranges": [{"min": 32, "max": 38, "currency": "USD", "interval": "hour"}], "summary": None}
+        code, out, _ = run_crawl([], dict(BASE), {"boards": []}, api=[j, hourly])
+        self.assertEqual(code, 0)
+        d = json.loads(out)
+        by_co = {m["company"]: m for m in d["matches"]}
+        self.assertEqual(by_co["Acme"]["comp_min_usd"], 65500)
+        self.assertEqual(by_co["Acme"]["comp_source"], "structured")
+        self.assertIsNone(by_co["Globex"]["comp_min_usd"])
+        self.assertEqual(by_co["Globex"]["comp_text"], "$32-$38/hr")
+        # feed carries Pay column
+        tmp = Path(tempfile.mkdtemp()) / "job-feed.md"
+        with mock.patch.object(C, "FEED", tmp):
+            C.write_feed(d["matches"], 72)
+        md = tmp.read_text()
+        self.assertIn("| Pay |", md)
+        self.assertIn("$65.5K-$80K/yr", md)
+        self.assertIn("$32-$38/hr", md)
+
+
+class TestWorkdayHostPace(NoNetwork):
+    def test_cooldown_floor_and_close_when_zero_answered(self):
+        t = [0.0]
+        pauses = []
+        p = C.HostPace("wd5", in_flight=1, gap=0.5, min_gap=0.25, max_gap=15.0, cool=10.0, max_cool=60.0,
+                       close_after=2, max_pauses=4, steady_gap=3.0, clock=lambda: t[0], on_pause=pauses.append)
+        p.start()
+        p.done("blocked")
+        self.assertEqual(len(pauses), 1)
+        self.assertEqual(p.floor, 3.0)
+        self.assertFalse(p.closed)
+        t[0] = 15.0
+        p.start()
+        p.done("blocked")
+        self.assertTrue(p.closed)
+        with self.assertRaises(C.WorkdayBlocked):
+            p.start()
+
+    def test_stays_open_when_answering_majority(self):
+        t = [0.0]
+        p = C.HostPace("wd5", in_flight=1, cool=5.0, close_after=2, max_pauses=3, clock=lambda: t[0])
+        for _ in range(5):
+            p.start()
+            p.done("answered")
+            t[0] += 1.0  # past the pace's gap, so the next start never waits on a stopped clock
+        p.start()
+        p.done("blocked")
+        self.assertFalse(p.closed)
+
+    def test_relevance_stop_marks_partial(self):
+        C.reset_workday_paces()
+        p1 = {"total": 100, "jobPostings": [{"title": "Registered Nurse", "externalPath": "/job/1",
+                                             "locationsText": "Denver, CO", "postedOn": "Posted Today"}]}
+        p2 = {"total": 100, "jobPostings": [{"title": f"Cashier {i}", "externalPath": f"/job/c{i}"} for i in range(20)]}
+        def stub_post(url, body, timeout=25, deadline=None):
+            return p1 if body["offset"] == 0 else p2
+        with mock.patch.object(C, "fetch_post", stub_post), \
+                mock.patch.object(C, "fetch", return_value={"jobPostingInfo": {"jobDescription": "<p>Acute care.</p>",
+                                                                                "startDate": "2026-10-20"}}):
+            got = C.from_workday("Harbor Health", "hh/wd5/Ext", ["registered nurse"],
+                                 F={"include_titles": ["registered nurse"]})
+        self.assertEqual(len(got), 21)
+        self.assertTrue(any("relevance-stop" in n for n in got.partial), got.partial)
+        self.assertFalse(got[0]["posted_approx"])
+        self.assertEqual(got[0]["description"], "Acute care.")
+
+
+class TestGreenhouseTwoStep(NoNetwork):
+    def test_fetches_detail_only_for_title_hits_and_reads_pay(self):
+        called = []
+        listing = {"jobs": [
+            {"id": 101, "title": "Registered Nurse", "location": {"name": "Denver, CO"},
+             "absolute_url": "https://boards.greenhouse.io/acme/jobs/101",
+             "pay_input_ranges": [{"min_cents": 7000000, "max_cents": 8500000, "currency_type": "USD", "title": "Annual Base"}]},
+            {"id": 102, "title": "Dishwasher", "location": {"name": "Denver, CO"},
+             "absolute_url": "https://boards.greenhouse.io/acme/jobs/102"},
+        ]}
+        def stub_fetch(url, timeout=25, deadline=None):
+            called.append(url)
+            if url.endswith("/jobs?pay_transparency=true"):
+                return listing
+            if url.endswith("/jobs/101"):
+                return {"content": "&lt;p&gt;Patient care unit.&lt;/p&gt;"}
+            raise AssertionError(url)
+        with mock.patch.object(C, "fetch", stub_fetch):
+            got = C.from_greenhouse("Acme", "acme", {"include_titles": ["registered nurse"]})
+        self.assertEqual(len(called), 2)
+        self.assertEqual(got[0]["description"], "Patient care unit.")
+        self.assertEqual(got[1]["description"], "")
+        self.assertEqual(got[0]["pay"]["ranges"][0]["min"], 70000.0)
+
+
+class TestCrossSourceDedupe(NoNetwork):
+    def test_direct_board_beats_copy_and_rejected_blocks_copy(self):
+        now = datetime.now(timezone.utc)
+        kept = dict(company="Acme", title="Staff Accountant", location="Remote (United States)",
+                    url="https://boards.greenhouse.io/acme/jobs/10", posted_at=now, remote=True,
+                    description="", source="ats", ats="greenhouse", board="acme", ext_id="10")
+        rejected = dict(company="Globex", title="Staff Accountant", location="Dublin, Ireland",
+                        url="https://boards.greenhouse.io/globex/jobs/20", posted_at=now, remote=False,
+                        description="", source="ats", ats="greenhouse", board="globex", ext_id="20")
+        api_dup = dict(company="Acme", title="Staff Accountant", location="Remote (United States)",
+                       url="https://remotive.com/10", posted_at=now, remote=True, description="", source="remotive")
+        hn_rej = dict(company="Globex", title="Staff Accountant", location="Remote (United States)",
+                      url="https://boards.greenhouse.io/globex/jobs/20", posted_at=now, remote=True,
+                      description="", source="hn", ats="hn", board="whoishiring", ext_id="900")
+        with mock.patch.dict(C.FETCHERS, {"greenhouse": lambda co, slug: [kept, rejected]}):
+            d = json.loads(run_crawl([], dict(BASE), {"boards": [{"company": "Acme", "ats": "greenhouse", "slug": "acme"}]},
+                                     api=[api_dup], hn_jobs=[hn_rej])[1])
+        self.assertEqual([(m["company"], m["source"]) for m in d["matches"]], [("Acme", "ats")])
+
+
+class TestTimeLimit(NoNetwork):
+    def test_boards_past_the_limit_are_one_note_not_failures(self):
+        def spent(company, slug):
+            raise C.OutOfTime("spent")
+        boards = {"boards": [{"company": c, "ats": "greenhouse", "slug": c.lower()} for c in ("Acme", "Globex", "Initech")]}
+        with mock.patch.dict(C.FETCHERS, {"greenhouse": spent}):
+            d = json.loads(run_crawl([], dict(BASE), boards)[1])
+        self.assertEqual([e for e in d["errors"] if "time limit" in e],
+                         ["3 board(s) not read: the crawl's time limit was reached. Run again, or raise --max-minutes"])
+        entry = next(r for r in d["sources"] if r["name"] == "ats-boards")
+        self.assertEqual((entry["status"], entry["boards_unread"]), ("ran", 3))
+
+    def test_smartrecruiters_keeps_the_pages_it_read(self):
+        def stub(url, timeout=25, deadline=None):
+            if "offset=0" not in url:
+                raise C.OutOfTime("spent")
+            return {"totalFound": 250, "content": [{"id": str(i), "name": "Welder", "location": {}} for i in range(100)]}
+        with mock.patch.object(C, "fetch", stub):
+            got = C.from_smartrecruiters("Acme", "acme")
+        self.assertEqual(len(got), 100)
+        self.assertIn("time limit", got.partial[0])
+
+
+class TestGenericAndRegexTitles(NoNetwork):
+    def test_generic_blocker_and_regex(self):
+        F = dict(BASE, include_titles=["architect"], include_title_regex=[r"^Staff Nurse\b"],
+                 generic_titles=["architect"], generic_title_blockers=["landscape"])
+        api = [job("Landscape Architect", "Remote (United States)", company="A"),
+               job("Solutions Architect", "Remote (United States)", company="B"),
+               job("Staff Nurse II", "Remote (United States)", company="C")]
+        d = json.loads(run_crawl([], F, {"boards": []}, api=api)[1])
+        self.assertEqual(sorted(m["company"] for m in d["matches"]), ["B", "C"])
+        self.assertEqual(d["dropped"]["generic_blocker"], 1)
+
+
+class TestNinetyDayWindow(NoNetwork):
+    def test_hours_2160_passes_cutoff_to_hn_collect(self):
+        seen = {}
+        def stub_hn(F, since=None, deadline=None):
+            seen["since"] = since
+            return [], {"threads": []}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(C, "HERE", Path(tmp)), \
+                mock.patch.object(C, "load_yaml", lambda n: {"filters.yaml": dict(BASE), "boards.yaml": {"boards": []}}[n]), \
+                mock.patch.object(C.hn, "collect", stub_hn), \
+                mock.patch.object(sys, "argv", ["crawl.py", "--no-api", "--hours", "2160"]), \
+                redirect_stdout(out), redirect_stderr(io.StringIO()):
+            C.main()
+        age_h = (datetime.now(timezone.utc) - seen["since"]).total_seconds() / 3600
+        self.assertAlmostEqual(age_h, 2160, delta=1)
 
 
 if __name__ == "__main__":

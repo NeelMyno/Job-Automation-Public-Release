@@ -13,10 +13,11 @@
 
 ## Files
 - `jd-<slug>.md`: the verbatim posting
-- `application.md`: exact form answers + status
+- `application.md`: form fields and exact form answers (this README owns the status line)
 - `company-research.md`: what they build, funding, culture
-- `referrals.md`: ranked warm-contact list + drafted outreach
-- `interview-prep.md`: likely questions mapped to your real stories
+- `jd-map.md`: requirement-by-requirement evidence map (optional for leads built before the cutoff)
+- `referrals.md`: optional on-demand outreach pack (built by `/outreach <dossier>`, not during `/wave`)
+- `interview-prep.md`: optional on-demand interview prep (built by `/wave prep <dossier>`)
 - `pre-send-check.md`: the six-item gate, before anything ships
 - `resume/`, `cover-letter/`: the tailored bundle
 - `sources/`: verbatim snapshots for anything said about a real person

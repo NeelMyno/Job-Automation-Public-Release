@@ -15,3 +15,8 @@ honest content held in reserve, not a lie]
 ## Level fit
 
 <!-- Optional: an honest read of whether your real level matches the posting's ask. -->
+
+## Changed lines
+
+| # | Section | Master line (or "new") | Dossier line | JD row | Source |
+|---|---|---|---|---|---|

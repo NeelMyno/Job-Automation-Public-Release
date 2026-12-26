@@ -83,6 +83,7 @@ USAGE
   seniority_gate.py --all                      # every applications/* dossier (a table)
   seniority_gate.py --all --unsubmitted        # only not-yet-applied dossiers (the action list)
   seniority_gate.py --all --unsubmitted --drops-only   # just the DROP folder paths, one per line
+  seniority_gate.py --jds <file> [<file> ...]  # saved postings, before a dossier exists
 
 EXIT: 0 = checked, no UNSUBMITTED drop found. 1 = at least one unsubmitted DROP (the thing to fix).
 2 = usage error. 3 = NOT CHECKED: YOUR_YEARS_OF_EXPERIENCE is unset, scripts/config.py has an error in it,
@@ -192,7 +193,8 @@ PREFERRED = ("preferred", "nice to have", "nice-to-have", "bonus", "a plus", "id
 
 NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
              "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
-             "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30}
+             "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
+             "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 _W = "(?:" + "|".join(NUM_WORDS) + ")"
 
 # 'years','year','yrs','yr' are the SAME requirement.
@@ -520,6 +522,10 @@ _COMPANY_AGE = re.compile(
     r"|hospital|clinic|school|district|retailer|manufacturer|contractor|carrier|dealership"
     r"|(?:market|industry|sector|category|global)\s+leader)\s+with\s+"
     r"|\bwe\s+(?:have|bring|'ve|’ve)\s+(?:had\s+|spent\s+)?)"
+    r"(?:over\s+|more\s+than\s+|nearly\s+|almost\s+)?$")
+# Closed shape for long company-history sentences: "Established in 1974 as ... and has over 40 years of ..."
+_FOUNDED_AND_HAVE = re.compile(
+    r"\b(?:founded|established|incorporated)\b[^.;:!?]{0,200}?\band\s+(?:have|has)\s+(?:had\s+|spent\s+)?"
     r"(?:over\s+|more\s+than\s+|nearly\s+|almost\s+)?$")
 # "for over 20 years" names no subject, so it is the company's only when no person is being asked for.
 _FOR_OVER = re.compile(r"\bfor\s+(?:over|more\s+than)\s+$")
@@ -935,7 +941,9 @@ def _companys_own(l: str, before: str, tail: str, in_req: bool = False, strict: 
         # team or staff "with" its years. A "we" after the count ("the tools we use"), "based" or "driven"
         # before it, or the company's voice is never enough there.
         return bool(_someone_elses(before, True, orig) or _COMPANY_AGE.search(before[-60:]) or _OWN_BEFORE.search(before)
-                    or (_GROUP_WITH.search(before) and not _CANDIDATE_CUE.search(l)))
+                    or (not _CANDIDATE_CUE.search(l) and (_GROUP_WITH.search(before)
+                                                          or _FOUNDED_AND_HAVE.search(before[-260:])
+                                                          or _ACCOLADE.search(before))))
     if _someone_elses(before, in_req, orig) or _company_age(l, before) or _OWN_BEFORE.search(before):
         return True
     if _COMPANY_OPENING.search(before) and "," in tail and not _TURN_TO_APPLICANT.search(tail.split(",", 1)[1]):
@@ -943,7 +951,8 @@ def _companys_own(l: str, before: str, tail: str, in_req: bool = False, strict: 
     # A line under a requirements heading is never read as the company talking about itself by its voice alone.
     return not _CANDIDATE_CUE.search(l) and bool((not in_req and _COMPANY_VOICE.search(l)) or _GROUP_WITH.search(before)
                                                  or _BACKED.search(before) or _OWN_TAIL.search(tail)
-                                                 or _ACCOLADE.search(before) or _third_person_hold(before))
+                                                 or _ACCOLADE.search(before) or _FOUNDED_AND_HAVE.search(before[-260:])
+                                                 or _third_person_hold(before))
 
 
 # Company history, in its own closed shapes, read the same under a requirements heading: a sentence that opens on
@@ -991,9 +1000,11 @@ def _company_history(l: str, before: str, orig: str = "") -> bool:
     return bool(subject) and not _SUBJECT_IS_CANDIDATE.search(subject) and not re.search(r"\b(?:who|that|which)$", subject)
 
 
-# "Globex has been named a best place to work for 7+ years": an award's run, not a bar.
-_ACCOLADE = re.compile(r"\b(?:named|recogni[sz]ed|ranked|voted|awarded|honou?red|listed|certified\s+as)\b[^.;]{0,80}\bfor\s+"
-                       + _Q + r"$")
+# "Globex has been named a best place to work for 7+ years" or "On the county list of best places to work for 9+ years".
+_ACCOLADE = re.compile(
+    r"(?:\b(?:named|recogni[sz]ed|ranked|voted|awarded|honou?red|listed|certified\s+as)\b[^.;]{0,80}\bfor\s+"
+    r"|\brecognition\s+as\s+(?:a\s+)?best\s+places?\s+to\s+work\s+for\s+|\bbest\s+places?\s+to\s+work\s+for\s+)"
+    + _Q + r"$")
 _HAS_BEEN_DOING = re.compile(r"\b(?:has|had)\s+(?:been\s+)?\w+(?:ed|ing)\b[^.;]{0,60}\bfor\s+" + _Q + r"$")
 
 
@@ -1226,7 +1237,7 @@ def _is_work_core(l: str, before: str, tail: str, shaped: bool, unit: str, low: 
 
 def _digits_for_compounds(line: str) -> str:
     """"Twenty-five years" as "25 years", so its hyphen is never read as the dash of a range."""
-    line = re.sub(r"\b(twenty|thirty)[- ](one|two|three|four|five|six|seven|eight|nine)\b",
+    line = re.sub(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[- ](one|two|three|four|five|six|seven|eight|nine)\b",
                   lambda m: str(NUM_WORDS[m.group(1).lower()] + NUM_WORDS[m.group(2).lower()]), line, flags=re.I)
     line = re.sub(r"\b(\d{2})\s*\(\1\)", r"\1", line)
     def small_range(m):  # "3 or 4 years" is one loose bar; "Level 2 or 8 years" is a license and a count
@@ -1241,7 +1252,7 @@ def _sentences(line: str) -> list:
     not lend the second sentence's "you" to the first. Abbreviations and "OR" alternatives stay whole."""
     out = []
     for part in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9(\"'*~-])(?!OR\b|Or\b)", line):
-        if out and re.search(r"(?:\b[a-z]\.){1,3}$|\b(?:ph\.d|yrs?|min|approx|inc|st|dr|mr|mrs|ms|no|vs|e\.g|i\.e)\.$", out[-1], re.I):
+        if out and re.search(r"(?:\b[a-z]\.){1,3}$|\b(?:ph\.d|yrs?|mos?|min|approx|inc|st|dr|mr|mrs|ms|no|vs|e\.g|i\.e)\.$", out[-1], re.I):
             out[-1] += " " + part
         else:
             out.append(part)
@@ -1285,12 +1296,27 @@ def _work_counts(l: str, in_req: bool = False, orig: str = ""):
         yield (5 if m.group(2) else tens - 1 if (m.group(1) or "").strip() in ("nearly", "almost") else tens, None)
 
 
+def _months_as_years(low: str) -> str:
+    """"60 months acute care" as "5 years acute care", so every reading below meets one unit. Under a year stays."""
+    def years(m):
+        n, top = _number(m.group(1)), _number(m.group(2)) if m.group(2) else None
+        if n < 12:
+            return m.group(0)
+        show = lambda v: f"{v / 12:.1f}".rstrip("0").rstrip(".")
+        one = re.search(r"month$", m.group(0)) and not m.group(3)  # "a 24 month contract" stays "a 2 year contract"
+        return show(n) + (f"-{show(top)}" if top else "") + ("+" if m.group(3) else "") + (" year" if one else " years")
+    return _MONTHS.sub(years, low)
+
+
 def _normalized(text: str) -> str:
     """Lower case, "Twenty-five" as 25, "Nine (9)" as 9: the text every reading works on."""
     low = re.sub(r"\b" + _W + r"\s*\((\d{1,2})\)", r"\1", _digits_for_compounds(text).lower())
     # "8 (eight) years" and "10 (10) years" as 8 and 10; a bracketed count alone, "(8) years", as 8.
     low = re.sub(r"(?<![\d.,$/])(\d{1,2})\s*\(\s*(?:\d{1,2}|" + _W + r")\s*\)(?=\s*\+?\s*-?\s*(?:years?|yrs?)\b)", r"\1", low)
     low = re.sub(r"(?<![\w)])\(\s*(\d{1,2})\s*\)(?=\s*\+?\s*-?\s*(?:years?|yrs?)\b)", r"\1", low)
+    low = re.sub(r"\b" + _W + r"(?=\s+thousand\b)", lambda m: str(NUM_WORDS[m.group(0)]), low)
+    low = re.sub(r"\b(\d{1,2})\s+thousand(?=[\s-]+(?:[a-z]+\s+){0,2}(?:hours?|hrs?)\b)", r"\1,000", low)
+    low = re.sub(r"\b(?:a\s+)?dozen\s+(?=(?:years?|yrs?|months?)\b)", "12 ", low)
     low = re.sub(r"\byoe\b", "years of experience", low)  # "5+ YOE" is "5+ years of experience"
     # "6y+", "3y experience", "6+ y experience": a bare "y" right after a digit count is years (digits only)
     low = re.sub(r"(?<![\w.,$/])(\d{1,2})\s*y(\+?)(?![a-z])", r"\1\2 years", low)
@@ -1298,8 +1324,13 @@ def _normalized(text: str) -> str:
     low = re.sub(r"\b((?:years?|yrs?)\.?\s*)min\b\.?", r"\1minimum", low)  # "8 yrs min." is "8 yrs minimum"
     # "Six full years", "5 total years", "six consecutive years": one word between the count and "years" that
     # only stresses the count is dropped, so the count is read like "six years"
-    return re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+(?:full|total|consecutive|continuous|straight|solid"
-                  r"|complete|cumulative|combined|additional|progressive|plus)\s+(?=(?:years?|yrs?)\b)", r"\1\2 ", low)
+    low = _months_as_years(low)
+    # "5 yr acute care" as "5 yrs acute care"; "a 4 yr degree" and "2 yr program" stay as they are
+    low = re.sub(r"(?<![\d.,$/\w])(?!1\b)(\d{1,2}\+?)\s*yr\b\.?(?!\s*(?:degree|diploma|program|college|school|university|contract|term|warranty|lease|old))", r"\1 yrs", low)
+    low = re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+seasons(?=\s+(?:of|as|in|with|on|working|experience)\b)", r"\1\2 years", low)
+    # Any one word between a count and "years" only stresses the count ("5 school years", "six full years").
+    return re.sub(r"(?<![\d.,$/])(\d{1,2}|" + _W + r")(\s*\+?)\s+(?!(?:to|or|and|in|of|for|the|per|within|last|past|next|prior|first|a|an"
+                  r"|years?|yrs?|months?|weeks?|days?|hours?)\b)[a-z]+(?:-[a-z]+)?\s+(?=(?:years|yrs)\b)", r"\1\2 ", low)
 
 
 # The fallback for a label line no shape above reads: an experience word, a years word, a separator and a bare
@@ -1341,14 +1372,48 @@ _WORK_LABEL_COUNT = re.compile(
     r"(?<![\d.,$/])(\d{1,2}|" + _W + r")\s*\+?\s*(?:years?|yrs?)\b", re.I)
 
 
+# A count of months stated as a bar ("Must have 24 months of tractor-trailer driving", "24 months verifiable OTR driving
+# required"), and a credential joined to a count of years ("BSN plus 5 years acute care"). Both are only ever a REVIEW.
+_BAR_CUE = re.compile(r"\b(?:must|minimum|min|at least|required?|requires|requirement|needs?|needed|no less than)\b")
+_NOT_A_BAR_SPAN = re.compile(r"\b(?:within|after|every|each|next|first|last|past|prior|previous|recent|during|over|until|per|by|up to"
+                             r"|valid for|commit\w*(?: to| for)?|stay(?: for)?)\s+(?:the\s+)?(?:an?\s+)?(?:(?:at least|a minimum of|minimum of)\s+)?$")
+_NOT_A_BAR_NOUN = re.compile(r"\s*[-,]?\s*(?:of\s+)?(?:(?:an?|the|paid|full|limited|initial|fixed)\s+)?(?:warrant\w*|leases?|contracts?|terms?|assignments?"
+                             r"|probation\w*|programs?|programmes?|internships?|fellowships?|residenc(?:y|ies)|commitments?|agreements?|temp\w*|old"
+                             r"|age|leave|parental|maternity|paternity|severance|salary|pay|coverage|benefits?|insurance|bonus\w*|vesting"
+                             r"|vacation|pto|employment|service\s+agreement|tenure|from|after|before|ago|prior|in\s+advance|college|university"
+                             r"|school|schooling|and\b|or\b|to\b|is\b|will\b|with\s+us)\b|\s*[.;,)]?\s*$")
+
+
+# "10,000 hours of nursing", "8,000 documented hours": never hours a year, paid time off or opening hours.
+_TRADE_HOURS = re.compile(r"(?<![\d.,$/])(\d{1,3}(?:,\d{3})+|\d{4,5})\s*\+?\s*(?:[a-z]+\s+){0,2}?(?:-\s*)?(?:hours?|hrs?)\b"
+                          r"(?!\s*(?:/|per\b|a\s+(?:year|month|week)|each\b|annually|yearly|of\s+(?:pto|paid|vacation|sick|leave|operation|volunteer|service)))")
+
+
+def _stated_bar(l: str):
+    """The floor in years of a months bar or a credential-plus-years bar that no other shape read, or None."""
+    for m in _MONTHS.finditer(l):
+        n, before, tail = _number(m.group(1)), l[:m.start()], re.sub(r"^\s*(?:\+|or\s+(?:more|longer|greater|above)\b|plus\b)", "", l[m.end():])
+        if n >= 12 and (_BAR_CUE.search(l) or re.match(r"\s*of\s+[a-z]", tail)) and not _NOT_A_BAR_SPAN.search(before) \
+                and not _NOT_A_BAR_NOUN.match(tail) and not _NOT_EXPERIENCE_TAIL.match(tail) and not _pay_or_benefit(before, tail):
+            return int(n / 12) if n % 12 == 0 else round(n / 12, 1)
+    m = re.search(r"^(?=.*[a-z]{2})(.*?(?:\bplus\s+|[a-z)]\s*[+&]\s*"
+                  r"|\b(?:degree|diploma|ged|licen[sc]e|licensure|certificat\w+|certified|credential|bsn|rn|lpn|cpa|cdl)\b[^.;:]{0,30}?(?:,|\band|\bwith)\s+)"
+                  r"(?:(?:at least|over|more than|a minimum of|minimum)\s+)?)(\d{1,2}|" + _W + r")\s*\+?\s*(?:years?|yrs?)\b", l)
+    if m:
+        tail = l[m.end():]
+        if not (_NOT_A_BAR_NOUN.match(tail) or _NOT_EXPERIENCE_TAIL.match(tail) or _pay_or_benefit(m.group(1), tail)
+                or _is_age(m.group(1), tail, _number(m.group(2)))):
+            return _number(m.group(2))
+    return None
+
+
 def _read_sentence(sentence: str, in_req: bool, in_pref: bool, waived: bool):
     """One row for a sentence, (floor, ceiling, is_preferred, is_review, top), or None when no count in
     it is tied to work. floor is the lowest number offered; top is the highest floor on the line."""
     raw = sentence.lower()
     l = _normalized(sentence)
-    hours = re.search(r"(?<![\d.,$/])(\d{1,3}(?:,\d{3})+|\d{3,5})\s*\+?\s*(?:[a-z]+\s+){0,2}?(?:hours?|hrs?)\s+(?:of|in)\b", l)
-    if (hours and in_req and (_REQ_WORK_WORD.search(l) or re.search(r"\b(?:apprentic|journey|training|on[- ]the[- ]job)", l))
-            and not re.search(r"(?<![a-z])(?:years?|yrs?)\b", l)):
+    hours = _TRADE_HOURS.search(l)
+    if hours and (in_req or _BAR_CUE.search(l) or _PERSON_CUE.search(l)) and not re.search(r"(?<![a-z])(?:years?|yrs?)\b", l):
         # "8,000 hours of documented electrical work": a trade bar in hours is read for a person, never dropped
         n = round(int(hours.group(1).replace(",", "")) / 2000, 1)
         return (n, None, in_pref or any(p in l for p in PREFERRED), True, n)
@@ -1358,14 +1423,15 @@ def _read_sentence(sentence: str, in_req: bool, in_pref: bool, waived: bool):
     counts = list(dict.fromkeys(_work_counts(l, in_req, sentence)))
     if not counts:
         fallback = _LABEL_FALLBACK.search(l) or _WORK_LABEL_COUNT.search(l)
-        if not fallback:
+        n = _number(fallback.group(1)) if fallback else _stated_bar(l)
+        if n is None:
             return None
-        n = _number(fallback.group(1))
         return (n, None, in_pref or any(p in l for p in PREFERRED), True, n)
     counts += [(_number(n), None) for n in _OR_OFFER.findall(l)]  # "(or 5 with a degree)": the lowest offer is shown
     lowest = min(counts, key=lambda c: c[0])
     preferred = in_pref or any(p in l for p in PREFERRED)
-    firm = len(counts) == 1 and not preferred and not waived and _is_plain_requirement(l, raw, in_req)
+    in_months = any(_number(m.group(1)) >= 12 for m in _MONTHS.finditer(raw))  # a converted count is for a person to read
+    firm = len(counts) == 1 and not in_months and not preferred and not waived and _is_plain_requirement(l, raw, in_req)
     return (lowest[0], lowest[1], preferred, not firm, max(c[0] for c in counts))
 
 
@@ -1519,13 +1585,8 @@ def _only_placeholders(text: str) -> bool:
     return True
 
 
-def verdict_for(dossier: Path):
-    """Return (verdict, bar, reason, evidence_lines). verdict is one of DROP/REVIEW/PASS/NO-JD, or
-    UNCONFIGURED when YOUR_YEARS_OF_EXPERIENCE has never been set in scripts/config.py."""
-    jds = sorted(dossier.glob("jd-*.md"))
-    if not jds:
-        return ("NO-JD", None, "no jd-*.md file in dossier", [])
-    text = "\n".join(p.read_text(errors="ignore") for p in jds)
+def verdict_for_text(text: str, title: str):
+    """Return (verdict, bar, reason, evidence_lines) for one JD's text and role title."""
     if _only_placeholders(text):
         return ("NO-JD", None, "jd-*.md still holds only the template's placeholders", [])
     if DROP_FLOOR is None:
@@ -1533,7 +1594,6 @@ def verdict_for(dossier: Path):
     your_years = DROP_FLOOR - 1
     a = analyze_jd(text)
     floor, ceiling = a["floor"], a["ceiling"]
-    title = title_of(dossier)
     ev = a["evidence"][:2]
 
     if floor is not None and floor >= DROP_FLOOR:
@@ -1554,6 +1614,16 @@ def verdict_for(dossier: Path):
         title_tail = title.split(":")[-1].strip()[:40]
         return ("REVIEW", floor, f"'{title_tail}' is a senior-plus title, years bar {floor if floor is not None else 'unstated'}", ev)
     return ("PASS", floor, f"floor {floor if floor is not None else 'unstated'} <= {your_years}", ev)
+
+
+def verdict_for(dossier: Path):
+    """Return (verdict, bar, reason, evidence_lines). verdict is one of DROP/REVIEW/PASS/NO-JD, or
+    UNCONFIGURED when YOUR_YEARS_OF_EXPERIENCE has never been set in scripts/config.py."""
+    jds = sorted(p for p in dossier.glob("jd-*.md") if p.name != "jd-map.md")
+    if not jds:
+        return ("NO-JD", None, "no jd-*.md file in dossier", [])
+    text = "\n".join(p.read_text(errors="ignore") for p in jds)
+    return verdict_for_text(text, title_of(dossier))
 
 
 # tracker parse (brace-balanced, quote-aware)
@@ -1698,6 +1768,90 @@ def _selftest_parsing(check) -> None:
             (d / "README.md").write_text("# Acme: Audit Manager\n")
             (d / "jd-acme.md").write_text("Minimum of 9 years of accounting experience OR master's degree and 6 years OR doctorate and 4 years\n")
             check("a degree path is a person's call, the lowest number shown", verdict_for(d)[:2], ("REVIEW", 4))
+
+            # Award streak noun form and long founded sentence (company history, never a bar).
+            check("'On the county list of best places to work for 9+ years.' -> no floor",
+                  fl("On the county list of best places to work for 9+ years."), None)
+            _founded = ("Established in 1974 as a two-truck hauling outfit in Dayton and has over 40 years of "
+                        "experience moving farm equipment.")
+            check("long 'established as ... and has over 40 years' -> no floor",
+                  fl(_founded), None)
+            check("long founded line paired with '4+ years of nursing experience' -> floor 4",
+                  fl("4+ years of nursing experience.\n\n" + _founded), 4)
+            check("candidate cue still binds even with 'founded': 'Founded in 1998; you have 10+ years of accounting experience.' -> floor 10",
+                  fl("Founded in 1998; you have 10+ years of accounting experience."), 10)
+            check("compound 'Founded in 1998; you have 10+ years of accounting experience.' -> REVIEW (not silent, not plain DROP shape)",
+                  verdict_for_text("Founded in 1998; you have 10+ years of accounting experience.", "Accountant")[0], "REVIEW")
+
+            # --jds mode: bare JD files before dossier creation.
+            import io, contextlib
+            j1, j2 = Path(td) / "jd-drop.md", Path(td) / "jd-pass.md"
+            j1.write_text("# Harbor Clinic: Nurse Manager\nMust have 8+ years of surgical nursing experience.\n")
+            j2.write_text("# Valley Store: Shift Lead\nMust have 3+ years of retail experience.\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_jds([str(j1), str(j2)])
+            out_lines = buf.getvalue().splitlines()
+            check("--jds emits DROP and PASS lines and exits 1",
+                  ([ln.split("\t")[0] for ln in out_lines], rc), (["DROP", "PASS"], 1))
+            DROP_FLOOR = 2
+            for line in (
+                    "Must have 24 months of tractor-trailer driving.",
+                    "24 months verifiable OTR driving required.",
+                    "Minimum of 24 months of forklift operation.",
+                    "You need 36 months of classroom teaching.",
+                    "Applicants need 60 months of paralegal work.",
+                    "BSN plus 5 years acute care.",
+                    "Teaching license plus 5 years special education.",
+                    "CPA plus 5 years public.",
+                    "Must have 24 months or more of tractor-trailer driving.",
+                    "24 months or more verifiable OTR driving required.",
+                    "Minimum 36 months or more classroom teaching",
+                    "24 mos. OTR required",
+                    "Must have sixty months of plumbing experience.",
+                    "Must have a dozen years on the tools.",
+                    "BSN + 5 years acute care",
+                    "CPA + 5 years public accounting",
+                    "Journeyman card plus 5 years commercial wiring.",
+                    "High school diploma plus at least 4 years warehouse operations.",
+            ):
+                check(f"a stated bar in months, or after plus, is read by a person: {line}", verdict_for_text(line, "Clerk")[0], "REVIEW")
+            for line in (
+                    "Comes with a 36 month warranty.",
+                    "A 12 month lease is required.",
+                    "Must complete CPR certification within 12 months of hire.",
+                    "This is a 24 month contract.",
+                    "Must commit to 18 months.",
+                    "Clean driving record required for the last 36 months.",
+                    "Pay rises after 12 months of service.",
+                    "We need a 12 month commitment.",
+                    "12 months of paid parental leave.",
+                    "Bonus plus 4 year vesting.",
+                    "A minimum of 12 months must pass between applications.",
+                    "Health insurance required after 12 months.",
+            ):
+                check(f"a span of months that asks for no work stays silent: {line}", verdict_for_text(line, "Clerk")[0], "PASS")
+            silent = [line for c in ("5 years", "5 yr", "60 months", "60 months or more", "60 mos.", "sixty months", "10,000 hours",
+                                "ten thousand hours", "5 school years", "5 academic years")
+                      for w in ("of nursing", "acute care", "OTR driving", "teaching high school", "as a paralegal", "on the tools")
+                      for t in ("Must have {} {}.", "{} {} required.", "You have {} {}.", "Requires {} {}", "Applicants should have {} {}")
+                      for line in [t.format(c, w)] if verdict_for_text("Requirements:\n- " + line, "Clerk")[0] == "PASS"]
+            check("seasons of work count as years", verdict_for_text("Requirements:\n- Five seasons of commercial fishing", "Deckhand")[0], "REVIEW")
+            check("a bar in years, months or hours is never silent, whatever the field", silent, [])
+            DROP_FLOOR = 6
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                (Path(td) / "empty.md").write_text("", encoding="utf-8")
+                check("--jds on an empty file: not checked, never a pass", run_jds([str(Path(td) / "empty.md")]), EXIT_NOT_CHECKED)
+                check("--jds with no file: not checked, never a pass", run_jds([]), EXIT_NOT_CHECKED)
+                rc_miss = run_jds([str(j2), str(Path(td) / "no-such-jd.md")])
+            check("--jds missing file prints UNREADABLE and exits 2",
+                  ("UNREADABLE" in buf.getvalue(), rc_miss), (True, 2))
+            DROP_FLOOR = None
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_unset = run_jds([str(j2)])
+            check("--jds with YOUR_YEARS_OF_EXPERIENCE unset exits 3", rc_unset, EXIT_NOT_CHECKED)
     finally:
         DROP_FLOOR = saved
 
@@ -3039,6 +3193,8 @@ def _selftest_no_jd(check) -> None:
             d = Path(td) / "acme-clerk"
             d.mkdir()
             (d / "README.md").write_text("# Acme: Clerk\n")
+            (d / "jd-map.md").write_text("| R1 | 2 years of nursing experience | must |\n")
+            check("jd-map.md is the agent's own map, never the posting", verdict_for(d)[0], "NO-JD")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc_one = run_one(str(d))
@@ -3534,6 +3690,47 @@ def run_one(path: str) -> int:
     return 1 if verdict == "DROP" and not handled else 0  # a REVIEW is for a person, not a failure
 
 
+def jd_title(text: str, path: Path) -> str:
+    """Role title for a bare JD file: first '# ' heading, else 'title:'/'role:' line, else stem."""
+    for ln in text.splitlines()[:15]:
+        if ln.startswith("# "):
+            return ln[2:].strip()
+        m = re.match(r"\s*[-*]?\s*\**(?:title|role)\**\s*:\s*(.+)", ln, re.I)
+        if m:
+            return m.group(1).strip()
+    return path.stem.replace("-", " ")
+
+
+def run_jds(paths: list[str]) -> int:
+    """Score bare JD files before creating dossiers: VERDICT<TAB>bar<TAB>path<TAB>reason.
+    Accepts `--jds a.md b.md` or `--jds -` (paths on stdin).
+    Exit: 0 = no DROP, 1 = at least one DROP, 2 = unreadable path,
+    3 = not checked (YOUR_YEARS_OF_EXPERIENCE unset, no path given, or a file with no posting text)."""
+    if DROP_FLOOR is None:
+        _warn_unconfigured()
+        return EXIT_NOT_CHECKED
+    if paths == ["-"]:
+        paths = [ln.strip() for ln in sys.stdin if ln.strip()]
+    if not paths:
+        print("seniority_gate: not checked: no posting files given", file=sys.stderr)
+        return EXIT_NOT_CHECKED
+    rc = unread = 0
+    for raw in paths:
+        p = Path(raw) if Path(raw).is_absolute() else REPO / raw
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            print(f"UNREADABLE\t-\t{raw}\tcould not read the file")
+            rc = max(rc, 2)
+            continue
+        verdict, bar, reason, _ = verdict_for_text(text, jd_title(text, p))
+        print(f"{verdict}\t{bar if bar is not None else '-'}\t{raw}\t{reason}")
+        if verdict == "DROP" and rc == 0:
+            rc = 1
+        unread += verdict == "NO-JD"
+    return rc or (EXIT_NOT_CHECKED if unread else 0)
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if "--selftest" in args:
@@ -3542,6 +3739,8 @@ if __name__ == "__main__":
         print(f"seniority_gate: not checked: {CONFIG_ERROR}")
         print("  Fix that line and run this again. NOT a pass: no dossier was compared.")
         sys.exit(EXIT_NOT_CHECKED)
+    if "--jds" in args:
+        sys.exit(run_jds(args[args.index("--jds") + 1:]))
     if "--all" in args:
         sys.exit(run_all("--unsubmitted" in args, "--drops-only" in args))
     positional = [a for a in args if not a.startswith("--")]

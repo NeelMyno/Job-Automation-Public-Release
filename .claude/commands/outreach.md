@@ -1,151 +1,161 @@
 ---
-description: THE outreach session pipeline, one command that derives all pending outreach + follow-ups from the shared records, researches, drafts, gates, and hands over. No arguments runs everything; "<person> <dossier>" runs one person.
+description: "Review pending outreach, research people, draft messages and prepare files for you to send. Give one or more dossier paths to choose companies, or a person's name and a dossier to work on one thread."
 ---
 
-# /outreach: the outreach SESSION, end to end, off one command
+# /outreach
 
-Optional narrow-target: `$1` `$2` (a single person + dossier runs only stages 4-6 for them).
+Use this command for referrals, follow-ups and replies. You choose whom to contact and send the messages yourself. Use `/wave` for applications and forms.
 
-**The law for every stage is `.claude/rules/application-protocol.md` (CLAUDE.md §13 and §14; the
-outreach doctrine is §13.6).** Read it in full first if it is not already in your context. Claude Code
-loads it by itself on the first dossier or pipeline file; Codex never does, so Codex always Reads it.
+- `/outreach` checks all pending work, brings live replies forward and asks which companies to research.
+- `/outreach applications/<slug> ...` researches and drafts for the named dossiers only, then prepares their handover.
+- `/outreach "<person>" applications/<slug>` runs stages 4 through 6 for that person only.
 
-**What this is:** outreach runs in its OWN session type, the way applications run in `/wave`. You
-initiate a fresh session, type `/outreach`, and the pipeline picks up every application whose
-outreach is pending across ALL sessions, because the queue is **derived from the shared records,
-never maintained**. Application sessions hand nodes over and STOP; this session does the outreach.
+A dossier is a job's folder under `applications/`. Run scripts from the repo root. Replace `<dossier>` with the full repo-relative folder path.
 
-**THE SSOT LAW (the reason this command exists):** outreach state lives in exactly four shared
-surfaces, and nowhere else:
+Follow `.claude/rules/application-protocol.md` §13.6 for outreach and §13.7 for pacing. Claude Code loads the protocol on application paths. Codex reads it in full before starting and reads `.claude/rules/records-format.md` before writing records.
 
-| Surface | What it owns |
+## Where outreach stands
+
+The queue is calculated from these shared records each time.
+
+| Record | What to look up |
 |---|---|
-| `applications/<dossier>/referrals.md` | the roster + the gated copy, per company |
-| `pipeline/sent-ledger.md` | what actually left (append-only) |
-| `pipeline/tracker.html` NETWORK | relationship state (replied, active, dead) |
-| `pipeline/inmail-ledger.md` | InMail credits, if you track them |
+| `applications/<slug>/referrals.md` | People, evidence and message text for the opening |
+| `pipeline/sent-ledger.md` | Messages the user actually sent |
+| `pipeline/tracker.html` | Application status and NETWORK relationships, replies and next actions |
+| `pipeline/inmail-ledger.md` | Credits, if the user tracks them |
 
-🔴 **Creating a queue/pending/send-sheet file is a DEFECT.** The queue is derivable
-(`scripts/outreach_queue.py`), so any maintained copy is a second source of truth that will drift.
-Working scratch goes to the session scratchpad; records go to the four surfaces, **in the same
-turn as the event they record** (parallel sessions read them live; commit small and promptly,
-CLAUDE.md §10).
+Use `scripts/outreach_queue.py` for the current queue. Keep working notes in the session scratchpad. The generated handover files are disposable copies. Record changes in the shared records as they happen.
 
-## The pipeline (in this order)
+## The pipeline
 
-**0. Resume point (≤5 min, fixed list; a wall, same as /wave).** New user with an empty knowledge
-base (the `/wave` step 0a check)? Stop and offer `/setup`: there is nothing true to write from yet. `ops/HANDOFF.md` + `ops/STATE.md`,
-then `python3 scripts/outreach_queue.py` and the reconcile: any handed-over-but-unledgered send from
-a prior session becomes ONE direct question to the operator, never silence. Do not read predecessor
-transcripts or legacy queue files (anything stamped OUTDATED is history, not work).
+### 0. Resume point
 
-**1. Derive the queue.** `python3 scripts/outreach_queue.py` is the ONLY queue. Its sections are the
-session's worklist, in this priority order: **REPLIED** threads needing the operator's next move
-(surface them first: a live thread outranks every new send) → **FOLLOW-UP-DUE** →
-**READY-TO-SEND** → **NEEDS-DRAFT** → **NO-ROSTER** → **FIRE-ON-ACCEPT** (hand the operator the
-list to check acceptances; the DMs for accepted people ship this session).
+Check setup as in `/wave` stage 0a. If the required files are empty, offer `/setup` before drafting. Read `ops/HANDOFF.md` and `ops/STATE.md` where present. Run `python3 scripts/records_check.py` and `python3 scripts/outreach_queue.py`.
 
-**2. Holds and the go.** Typing `/outreach` IS the operator's go for the derived queue. The one
-exception: hold stamps the script surfaces; quote them and get the hold lifted in turn one; the
-agent never lifts a hold itself. Standing sub-holds (e.g. referral-before-application ordering on
-specific reqs) bind until the recorded condition clears.
+Compare the last handover with the sent ledger. Ask once about any messages handed over whose send status is unclear. Hold those people out of a new send until the user confirms. Use the shared records for the current state.
 
-**3. Fill NO-ROSTER (research fan-out, parallel, background).** One agent per dossier: identify the
-hiring node + 5-8 verified-real people (volume rule below), fetch their real work into `sources/`,
-never from LinkedIn by any route (CLAUDE.md §0.1 in full: the brief carries the Grounding
-Law verbatim; a subagent that cannot cite returns UNVERIFIED), write the roster skeleton into that dossier's `referrals.md`. Agents write ONLY
-their own dossier's files. Send each research agent with `model: "sonnet"` (reading and
-extraction; the gates carry the quality). Research agents never draft.
+### 1. Derive the queue
 
-**4. Draft (one writing helper per dossier).** Send each with `model: "sonnet"`, at most 3 at once.
-Brief: the dossier path, "follow `/outreach` step 4 and step 6's per-dossier gates,
-`.claude/rules/application-protocol.md` §13.6 and `knowledge-base/17-writing.md`", write only that
-dossier's `referrals.md`, and return who was drafted and each gate's exit. The main chat keeps the
-queue, the holds and the handover, and re-runs the step-6 gates on every returned dossier before step
-7. The doctrine each helper follows:
-- 🔴 **THE MANDATORY STRUCTURE:** every message carries, in order: **(1) one fetched, checkable
-  observation about THE RECIPIENT'S OWN WORK first** (on disk in `sources/`, described truthfully;
-  nothing personal found → say so in the pack and lead with the strongest true bridge); **(2) the
-  action item: the home page of whatever shows your work**, if you keep one (a portfolio, a
-  profile, a project page), never a deep link unless a specific hook genuinely calls for it; no
-  such page → the give is a specific, useful line about their problem; **(3) the actionable ask, ALWAYS present**: default "would you be open to referring me?"; for
-  the person who directly owns/decides THIS hire (founder/CEO applied-to, req-owning HM,
-  pipeline-owning recruiter) the ask reshapes (never drops) to "be considered / put me in your
-  process." Flag each such carve-out so the operator can flip it. A message that leads with you
-  instead of the recipient is a defect. If two messages share a skeleton, both are wrong.
-- 🔴 **Lead with your real differentiator, never the commodity mechanism.** Define, once, in
-  `knowledge-base/11-preferences-and-conventions.md`, what your own single non-commodity strength
-  is (the thing that isn't trivially interchangeable with anyone else who has similar tools).
-  Anchor every message in a SPECIFIC real decision or outcome, not an adjective. No checker can make
-  that positioning choice for you: make it once, in writing, so every draft pulls from the same real
-  answer instead of guessing.
-- **Both messages, every person:** connection note under 300 chars + DM headed `Use InMail:
-  YES/NO` with the one-line reason (balance from the InMail ledger if you track one). 1st-degree
-  contacts: DM only.
-- **Shape:** paragraphed to the reference shape in `.claude/outreach-handover-format.md`; **every
-  referenced opening carries its exact title + req ID** copied from the posting. A posting with
-  no ID gets a `Req: none on posting` line in that person's block. A person with no LinkedIn gets a
-  `Profile:` line with another profile or staff-page URL, or `Profile: none found (where you
-  looked)`: no connection note or InMail verdict for them, and the handover names the gap. Find
-  profiles by web search only; no agent visits LinkedIn.
-- **Register is human:** reads like a person typed it; uneven sentences; the read-aloud test
-  governs. Write per `knowledge-base/17-writing.md` (the read-aloud and the fresh-reviewer
-  step, and its lengths for a first cold message and a first reply). Build from
-  `knowledge-base/18-in-your-own-words.md` where it has something that fits; blank is fine, just say
-  less. **The card rule** (§13.2): name cards-in/cards-out in the dossier.
-- **Volume:** 5-8 verified-real people per company where they exist; an empty slot is a correct
-  answer.
-- **Facts current:** tenure math and every biographical number comes from `knowledge-base/07` at
-  draft time, not from a frozen earlier draft.
-- All copy is written INTO the dossier's `referrals.md` (`## The messages` → `### Person` blocks,
-  following `outreach_format.py`'s grammar). That file is the record; chat is read off it.
+Run `python3 scripts/outreach_queue.py` again after any reconciliation. Work in this order.
 
-**5. Follow-ups (same doctrine, smaller ask).** Default: **one nudge after 4+ days of silence, one
-ever** (the operator can override per thread). A nudge is two or three sentences anchored to the
-original thread, no new ask escalation. REPLIED threads never get automated nudges; surface them
-to the operator with a drafted reply instead, written per the first-reply and booking-note lines in
-`knowledge-base/17-writing.md`.
+1. `REPLIED` threads needing a decision or reply.
+2. `FOLLOW-UP-DUE` threads.
+3. `READY-TO-SEND` messages.
+4. `NEEDS-DRAFT` people.
+5. `NO-ROSTER` applications.
+6. `FIRE-ON-ACCEPT` messages waiting for the user to confirm acceptance.
 
-**6. Gates, per touched dossier.** `python3 scripts/outreach_format.py "<dossier>/referrals.md"` →
-exit 0 · `python3 scripts/verify_claims.py "<dossier>"` → exit 0, quoting the `NOT checked:`
-line verbatim in the handover · `python3 scripts/voice_check.py --text "<each message>"` → exit 0 ·
-`python3 scripts/slop_check.py --text "<each message>"` → nothing marked TO FIX (a "second look" is a
-re-read, never a failure). Then each message is read aloud as you and goes to a fresh reviewer, per `knowledge-base/17-writing.md`. A
-failing gate on a message: fix that message and re-run; never hand over copy that has not passed.
+Show the user the live threads first. Give them the names awaiting acceptance so they can report any changes. Use their confirmation or a screenshot they provide for connection and reply state.
 
-**7. Hand over: the locked format, and no other.** State each company's basket (§13.7:
-big = listed in `scripts/config.py` `BIG_COMPANIES`, no daily cap; small = `SMALL_BASKET_CAP`
-sends/company/day counted off today's ledger rows; unsure = treat as small) so the operator can self-pace. InMail YES
-recommendations name why. **Deliver in the locked copy-paste format**
-(`.claude/outreach-handover-format.md`): two files, the connection notes now and the DMs on accept,
-each message in its OWN fenced code block (blank-line paragraphs preserved so a paste keeps the
-breaks), given to the operator as files they can open directly, with full paths. **Generate them with
-`python3 scripts/outreach_bundle.py`**: scope derived from the queue, every dossier re-gated that
-minute, anything that has not passed left OUT and listed with its reason (offer to fix each), a sent
-note reduced to its pending DM; `--status` reports without writing. Never rebuild the generator. When
-the operator reports acceptances, hand over those people's DMs read verbatim off the DM file. If the
-operator wants the format changed, update that template and the script's `render()` together.
+### 2. Holds and scope
 
-**8. Log as they send: same turn, every time.** Their "sent" → ledger row (schema: `date ·
-recipient · company · channel · message-ref · copy-state-at-send · sent-by`; recipient BEFORE
-company; rows are append-only, a wrong row gets a correcting row) + tracker NETWORK update +
-InMail ledger if a credit moved. A screenshot of a reply → `sources/` snapshot + NETWORK note (that
-is what makes REPLIED detection work). Commit each batch (push per your own §10 preference).
+Apply the requested scope to the live queue. Quote any hold the script reports and ask the user once whether to lift it. Keep the affected work on hold until the user lifts it or the recorded condition clears. Check the tracker for closed roles and live hiring processes before drafting cold outreach.
 
-**9. Close.** Re-run `outreach_queue.py` (the after-photo goes in the handoff), overwrite
-`ops/HANDOFF.md` + STATE top block, one activity.md line, commit.
+For a named person, resolve the person and opening against the dossier. If there is no verified record for that person, ask for the missing source or identifying detail before drafting.
 
-## The walls (violations, learned the expensive way)
+### 3. Research the chosen companies
 
-1. **No agent touches LinkedIn, or the operator's logged-in social and email accounts, by any route.**
-   Logged-out public pages are fine to fetch; profiles behind a login, sends, and acceptance checks
-   are the operator's hands only. Ask them for a screenshot or pasted text.
-2. **Tooling freeze while the queue is open** (`.claude/rules/application-protocol.md` §13.8 wall #2): gate/script/tracker-schema
-   work goes to `ops/DEBT.md` unless it makes an outgoing message false (fix that instance, ≤15 min).
-3. **No new queue files, ever** (the SSOT law above). Superseding a legacy queue file = stamp it
-   OUTDATED in its first lines (`hooks.py` treats that as consumed).
-4. **Dead dossiers are read-only** (§13.8 wall #3): no outreach for rejected/withdrawn/passed roles.
-5. **Applications are out of scope here.** A form to fill goes to a `/wave` session; this session's
-   deliverable is HANDED-OVER MESSAGES + a reconciled ledger (the mirror of `/wave`'s own wall,
-   pointed the other way).
-6. **Don't stack extra exhaustive-audit modes on this**: the pipeline already encodes the depth.
+For bare `/outreach`, show `NO-ROSTER` ranked by live interviews first, then the most recent applications. Give the company, role and dossier path. Ask once which companies the user wants researched. Continue the other eligible work while waiting. For explicit dossier paths, use those choices directly.
+
+Give one `dossier-worker` each selected dossier. Include `CLAUDE.md` §0.1 in the brief and point to §0.2. Limit writes to that dossier's research files. If agents are unavailable, carry out the research yourself before drafting.
+
+Identify the person responsible for the hire and look for five to eight relevant people where the evidence supports that many. Check public staff pages, professional publications, talks and other work the person can be identified with. Save the exact public source material under `sources/`. Use web search results or user-provided records for profile links. Follow the account rule in `CLAUDE.md` §0.2.
+
+Return the roster with each person's role, reason for contact, profile record and paths to the stored evidence. Mark an unsupported attribution `UNVERIFIED` and leave the slot open. Pass the roster to the writer. For an active interview, use the existing thread and the user's direction on contact.
+
+### 4. Draft
+
+Use one `writer` per dossier, up to three at a time. Without agents, do the same work in order. The main chat keeps the scope, holds, gates and handover.
+
+The writer runs:
+
+```sh
+python3 scripts/writer_packet.py <dossier> --mode prose
+```
+
+Read every packet part together. Check the current facts in `knowledge-base/00-facts.md`, the user's recorded preferences in `knowledge-base/11-preferences-and-conventions.md` and the relevant material in `knowledge-base/18-in-your-own-words.md`. Follow `knowledge-base/17-writing.md` for voice. Add the recipient's stored work and the exact thread where applicable. Use the packet's role facts for the opening.
+
+Write the roster and copy in `referrals.md` under `## The messages`. Use one `###` block per person. Put a specific reason for contacting them in the heading so it travels with the handover. Use the opening's exact title and job ID in the file heading where available. Check the current map and refresh drafts that predate it.
+
+Use the message structure in `.claude/rules/application-protocol.md` §13.6. For each recipient, identify the evidence about their own work, the user's relevant work or useful contribution and the one action requested. If the recipient decides this hire, flag the request for consideration for the user's review. Where the user has a relevant public work page, check the link against the current record. Where there is no page, use a specific contribution the user can offer.
+
+Record the sentence sources and the evidence for the recipient under `## Grounding`. For an attribution that needs the user's eyes, use `OPERATOR-VERIFY:` with the exact point to check. Leave incomplete research marked `NOT DRAFTED` until it supports a message.
+
+Use this person block for a new contact with a profile on record.
+
+````markdown
+### 1 · <Full name>: <specific reason for contact>
+
+Profile: <recorded profile URL>
+Req: <exact ID or none on posting>
+
+**Connection note (<count> chars):**
+```
+<note under 300 characters>
+```
+
+**Direct message · Use InMail: <YES/NO>** (<one-line reason>)
+```
+<message with blank lines between paragraphs>
+```
+````
+
+For an existing first-degree contact, mark `1st-degree` in the heading and use the direct message only. For a person without a LinkedIn profile on record, use their other profile or staff page, or `Profile: none found (where you looked)`. Use `**Message:**` and the available contact route. Omit the connection note and InMail verdict. For a posting with no job ID, use `Req: none on posting`.
+
+Keep the exact copy in the dossier. Return the names drafted, source references, unresolved checks and gate results.
+
+### 5. Follow-ups and replies
+
+Give the `writer` the stored thread and the stage 4 packet. Use the latest reply, the user's intended next step and any date or commitment already agreed. A reply email has **one ask**. If the thread needs a decision from the user, bring it forward with the draft.
+
+For silence, check `FOLLOWUP_DAYS` in `scripts/config.py` and the thread's history. The default is one nudge after at least four days. Respect any recorded thread-specific override. Keep the nudge tied to the original request. A pending connection request waits for acceptance. A replied thread gets a reply or a recorded next action.
+
+Store the draft with the thread in the dossier's `correspondence/` using `.claude/rules/records-format.md` section 8. Keep the original sent copy intact. Run stage 6 before offering the draft.
+
+### 6. Gates
+
+For every touched dossier, run the checks below. Use the exact text of each message, including each follow-up and reply, for the last check.
+
+```sh
+python3 scripts/outreach_format.py "<dossier>/referrals.md"
+python3 scripts/verify_claims.py "<dossier>"
+python3 scripts/voice_check.py --text "<each message>"
+```
+
+Check the actual person blocks, including any research-only entries the format check skipped. Read the source references and outstanding `OPERATOR-VERIFY:` items. Quote the `verify_claims` `NOT checked:` line verbatim in the handover.
+
+Send a named fact or phrase finding back to the writer for correction and rerun the affected checks. Hold back failing copy and name the reason. A missing source or an unreadable result needs resolution before release.
+
+### 7. Hand over
+
+Use `.claude/outreach-handover-format.md` and generate the two files with:
+
+```sh
+python3 scripts/outreach_bundle.py
+```
+
+For a check without writing, use `python3 scripts/outreach_bundle.py --status`. For selected companies, pass `--dossiers-file <list.txt>` with one eligible dossier path per line in a session scratch file. Check the selected paths against the live queue first. Pass held folder names with `--hold <slug> ...` where needed.
+
+The generator checks the dossiers again and excludes failing copy. Read `READY`, `NOT READY` and the actual `WROTE` lines. Give the full paths of the files written this run. If nothing was written, report the reasons and offer to fix each one. Check the generated blocks against the latest send records and holds before offering them.
+
+Explain the company pacing from `BIG_COMPANIES` and `SMALL_BASKET_CAP` in `scripts/config.py`. Count today's sends from the ledger. Treat unknown company size as small. Give the reason for each InMail recommendation and the recorded balance if available.
+
+For confirmed acceptances, read the matching direct messages verbatim from the on-accept file or `referrals.md`. Identify people with no LinkedIn on record and give the verified alternative route. Hand over gated replies and nudges from the stored thread drafts, with the recipient and channel. Give the user the ledger details ready for confirmation.
+
+### 8. Log what the user sends
+
+When the user reports a send, append the actual date, recipient, company, channel, message reference, copy state and sender to `pipeline/sent-ledger.md`. Use `.claude/rules/records-format.md` sections 2 through 5 for the NETWORK update, follow-up state and any credit change. Correct a mistaken ledger entry with a new row.
+
+For a reply, store the supplied screenshot or text in the dossier, update NETWORK and record who owes the next action. For an acceptance, update the relationship and bring forward the gated message. Record each event in the same turn and follow `CLAUDE.md` §10 for the batch.
+
+### 9. Close
+
+Run `python3 scripts/outreach_queue.py` again. Use the current counts and next action in `ops/HANDOFF.md` following the `/wave` template. Update the top of `ops/STATE.md` and add one line to `ops/log/activity.md` in the user's configured time zone. Run `python3 scripts/records_check.py` and follow the user's recorded commit and push choices.
+
+## The walls
+
+- Follow `CLAUDE.md` §0.2 for accounts and `.claude/rules/application-protocol.md` §13.8 for session scope. The user handles sends, acceptance checks and account access.
+- Keep closed dossiers read-only. Use the recorded relationship and the user's direction for an active hiring process.
+- Keep tooling and tracker changes in `ops/DEBT.md` for maintenance. Correct a false outgoing claim before handing over the affected message.
+- Use the live queue and the current records. Route application work to `/wave`.

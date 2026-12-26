@@ -1,81 +1,78 @@
 # Job Search Engine
 
-An agent-run career engine, supported in Claude Code and Codex. It finds new postings for the roles
-you want, turns each job description into a tailored résumé and cover letter, fills the application
-form for you to review and submit, preps you for interviews, and drafts warm outreach. **Built for
-any role, any industry, anywhere in the US.**
-
 ![How the engine works: a one-time setup feeds a knowledge base, which feeds a discovery track and a build track; both converge on a grounding gate that checks this dossier's own content and, in a second row, the repo itself every session; a passing draft reaches one of two points where you, not the agent, click Submit or Send; and ops/ carries session memory across the whole thing.](docs/architecture.svg)
 
-One-time setup, a gate that checks both this dossier and the repo itself, session memory that
-carries across a fresh clone's sessions, and two feedback loops that keep the whole thing honest.
+Use Claude Code or Codex to find jobs, tailor your résumé, prepare for interviews and draft messages to people who can help. The agent fills application forms in a browser and leaves them open for your review. You click Submit or Send.
 
-New here? Open the repo in Claude Code or Codex and type **`/setup`** (Codex: `$setup`). The agent
-asks a few short questions, reads your résumé and sets everything up. [`SETUP.md`](SETUP.md) is the
-same path by hand, plus prerequisites and troubleshooting.
+The search works across roles and industries anywhere in the US. You choose the titles, locations and working arrangements that suit you.
 
-**What you need:** Claude Code or Codex, Python 3.9+ (with PyYAML, weasyprint and PyMuPDF: one
-install line in `SETUP.md`), and Node.js 20.19+ or 22.12+ with Google Chrome for form filling.
-`python3 scripts/doctor.py` checks all of it and prints the fix for anything missing.
+## Get started
 
-**Keep your copy private.** Once set up, this folder holds your résumé, your work-authorization
-answers and your job search. Clone it to your own computer or a private repo, and never push your
-filled-in copy to a public one.
+1. Use the green Code button on this repo's GitHub page to clone it to your computer. Keep your working copy private. It will hold your résumé, contact details, work-authorization answers and job search records.
+2. Follow [SETUP.md](SETUP.md) to install Python 3.9 or later, PyYAML, WeasyPrint and PyMuPDF. For browser filling, install Google Chrome and Node.js 20.19 or later in the 20 series, or 22.12 or later.
+3. Open the repo folder in Claude Code or Codex. In Codex, trust the project so it can load the browser configuration.
+4. Type **`/setup`** in Claude Code or **`$setup`** in Codex. Have your résumé handy. The agent asks about your search, experience and work authorization, then prepares your files and checks the setup.
+5. Type **`/wave`** or **`$wave`** to start an application session. Use **`/outreach`** or **`$outreach`** for referrals, introductions and follow-ups.
+
+For the manual setup steps and help with installation, see [SETUP.md](SETUP.md). From the repo folder, `python3 scripts/doctor.py` checks your local setup and explains what to fix.
+
+**Already cloned an earlier version?** The facts from files 01, 05, 06 and 07 now live in [00-facts.md](knowledge-base/00-facts.md). Ask the agent to move your existing entries there.
 
 ## How it works
 
-Everything stands on a **knowledge base** (`knowledge-base/`): a distilled, always-accurate picture
-of your profile, experience, projects, career narrative, and work-authorization situation. It ships
-**empty**: `/setup` fills it from your résumé and a few answers, and every output after that is
-grounded in your real facts instead of a guess. The agent reads that knowledge base before every task.
+The [knowledge base](knowledge-base/INDEX.md) starts with three files for you to fill. [00-facts.md](knowledge-base/00-facts.md) holds your personal facts, each on its own line with an ID. [02-work-authorization.md](knowledge-base/02-work-authorization.md) records your situation, and [12-application-answers.md](knowledge-base/12-application-answers.md) holds your answers to form questions. `/setup` helps you complete all three.
 
-**Where jobs come from.** Not a fixed list. The crawler reads the public job boards of any company on
-Greenhouse, Lever, Ashby, SmartRecruiters or Workable (the agent finds the companies that post your
-titles, using the free Common Crawl index, and adds any company you name), Workday boards from a
-careers URL, free public job APIs, and the Hacker News hiring thread. No logins are needed, and no
-keys except optional free ones (USAJOBS for federal jobs). Any board or source can be added.
-Employers on other systems (iCIMS, Taleo, Oracle, SuccessFactors, many hospitals, schools and
-retailers) aren't read directly: the agent finds their postings by web search, adds them to your
-tracker with the rest, and still fills the application form.
+The agent keeps a folder for each job under `applications/`. This folder, called a dossier, holds the posting, research, tailored documents, answers and review notes. Its `README.md` shows the current status. Open [pipeline/tracker.html](pipeline/tracker.html) in a browser to see your jobs and next actions together.
 
-**Who fills the forms.** The agent does. The repo ships the browser tool it uses (`.mcp.json` for
-Claude Code, `.codex/config.toml` for Codex; it needs Node.js and Google Chrome, and its usage
-statistics are turned off). The agent fills every field, checks each one in the page, attaches your
-résumé and cover letter, and leaves the form open for you to review and click Submit. If your session
-has no browser tool, `python3 scripts/doctor.py --fill` prints the steps to switch it on.
+### Where jobs come from
 
-The agent operates with the research + reasoning depth of a sharp career advisor (search-first,
-self-critical, honest), but with a builder's hands: it edits files, renders documents, and drives a
-browser to fill (never submit) real forms. It never touches LinkedIn or your logged-in accounts
-(`CLAUDE.md` §0.2): it writes those messages, you send them. See `CLAUDE.md` for the full rules.
+The agent searches the web and employers' own careers pages alongside the crawler. You can name any employer, supply a posting or ask the agent to look for jobs in a particular field or area.
 
-## The gates: why this repo can be trusted
+The crawler finds public company boards through the Common Crawl index, company names and links. It also reads free job feeds and the monthly Hacker News hiring threads. The optional federal jobs feed needs a free USAJOBS key. The [crawler guide](pipeline/job-crawler/README.md) lists the supported systems and explains how to widen a search.
 
-Everything an employer sees is checked by a script, not by an agent remembering to be careful.
-The diagram above shows the checks a single dossier's résumé, cover letter, and outreach draft
-must clear before a human ever sees them. The full repo-wide gate suite is wider than that and
-includes the rules, your records and the goal itself, not just one dossier's content. Every check
-in `scripts/` ships its own `--selftest`, green out of the box on a fresh clone. The ones you'll run
-by hand most often:
+For employers whose boards the crawler cannot read directly, the agent finds postings through web search and adds them to the tracker as leads. Those jobs can go through the same application process. This matters especially when local employers, schools, hospitals or public agencies publish openings on their own sites.
 
+### Who fills the forms
+
+**The agent fills the form.** It uses the browser tool configured in `.mcp.json` for Claude Code or `.codex/config.toml` for Codex. It enters your answers, attaches the résumé and any cover document the application can accept, then reads the fields and uploads back from the page.
+
+If the session lacks a browser tool, run `python3 scripts/doctor.py --fill`. Follow the printed steps, restart the session and have the agent check its tool list. The agent can then continue the fill.
+
+Before filling, the agent gives you one list of open questions and review items. It continues with the fields it can complete. If a sign-in, CAPTCHA or site restriction prevents a step, the agent identifies the exact obstacle and finishes the available work first. You review the open form and click Submit.
+
+[CLAUDE.md](CLAUDE.md) §0.2 covers account safety. The agent stays out of LinkedIn and your logged-in major accounts. For outreach, you receive drafts to review and send yourself.
+
+### From a posting to a form
+
+The [wave command](.claude/commands/wave.md) gives the full sequence. The [application protocol](.claude/rules/application-protocol.md) covers the review, documents and form handover. Claude Code can run the dossier build and honesty review workflows. In Codex or Claude Code without the Workflow tool, the agent carries out the same steps in order by hand.
+
+1. Check the setup and current records. Search, rank the openings and confirm the posting is still live.
+2. Start the dossier from `applications/TEMPLATE-company-role/`. Save the posting and source material, inspect the form, record its questions and identify any cover slot.
+3. Check the experience requirement and scan the source material for instructions aimed at the agent. Research the employer, record the pre-send checks and prepare the job map and résumé change record.
+4. Match the job requirements to evidence, tailor the résumé, render the PDF and check the claims. Check what the employer has already received before choosing a story for this role.
+5. Prepare the written answers and any cover material the form can carry. Record the sources and run the document checks.
+6. Run one honesty review. Apply the factual corrections in one pass, record open items, rebuild changed documents and run the checks again. After a later résumé edit, check and update its review stamp.
+7. Give the user the open items, check the browser and prepare the form. Fill, read back and verify the fields and files. Report the verified count and leave the form open for review.
+8. Update the dossier and tracker. Record the outcome when the user reports it.
+
+## The checks
+
+Run these commands from the repo folder. Replace `<company>-<role>` with the actual dossier folder name.
+
+```sh
+python3 scripts/doctor.py
+python3 scripts/verify_claims.py "applications/<company>-<role>"
+python3 scripts/canon.py
+python3 scripts/visa_gate.py
+python3 scripts/seniority_gate.py --all --unsubmitted
+python3 scripts/check_law.py
+python3 scripts/throughput.py
 ```
-python3 scripts/doctor.py           # is everything set up? each problem comes with its fix
-python3 scripts/verify_claims.py "applications/<company>-<role>"   # outbound copy
-python3 scripts/canon.py            # the knowledge base: no retired claim may be asserted
-python3 scripts/visa_gate.py        # work-authorization answers (the highest-stakes surface)
-python3 scripts/seniority_gate.py --all --unsubmitted   # postings asking for more years than you have
-python3 scripts/check_law.py        # the rules themselves: one owner per rule, no dangling refs
-python3 scripts/slop_check.py "applications/<company>-<role>"      # sentences that read as machine-made
-python3 scripts/throughput.py       # the goal itself: finished work sitting unsent, a dossier
-                                    # contradicting itself, commits held back
-```
 
-They also run from the harness (`.claude/settings.json` for Claude Code, `.codex/hooks.json` for
-Codex): true state, including every live-interview
-next-step, is printed at session start, every file written is checked, and a turn that introduces a
-defect is **blocked**. A company still silent 14 days past its chase date is marked ghosted on its
-own (`GHOST_DAYS` in `scripts/config.py`), and a git hook local to your copy checks your records
-each time you commit.
+- `doctor.py` checks setup. `verify_claims.py` checks the dossier's claims against the available evidence. `canon.py` looks for claims you've retired.
+- `check_law.py` checks instruction ownership and references. `throughput.py` looks for work that needs attention, including finished drafts still waiting to go out.
+- `voice_check.py` checks sendable text against the writing file. `resume_gate.py` checks the résumé. `render_cover.py` builds the cover PDF when needed.
+- `comp_parse.py` reads pay and posting dates from saved job descriptions. `tracker_sync.py` previews corrections to tracker links, pay, dates and duplicate rows. Use `python3 scripts/tracker_sync.py --write` to apply them. The `--fetch` option is for manual use only.
 
 Two gates read the posting and the form in plain English, so they are strict by design: anything
 they can't read with confidence goes to you instead of passing. `visa_gate.py` accepts a
@@ -85,46 +82,57 @@ the years a posting asks for with yours (`YOUR_YEARS_OF_EXPERIENCE`): a plain ba
 a DROP, which `/wave` shows you and skips only on your yes, and every other count of years is flagged
 for you to read.
 
+### Form checks
+
+`fill_ready.py` brings the checks together. The agent uses the following commands at the relevant stages.
+
+| Command | What it checks |
+|---|---|
+| `python3 scripts/fill_ready.py gates "applications/<company>-<role>"` | Claims, résumé, sendable text, applicable outreach, readiness and experience requirements |
+| `python3 scripts/fill_ready.py pre "applications/<company>-<role>"` | Documents, review stamp, unresolved blockers and duplicate submissions before filling |
+| `python3 scripts/fill_ready.py handover ".claude/tmp/forms/<tab>.json" --dossier "applications/<company>-<role>"` | Answers, blanks, uploads and values that may revert after typing |
+| `python3 scripts/fill_ready.py report --requested N ".claude/tmp/forms/<tab>.json"` | The verified count against the number requested |
+| `python3 scripts/fill_ready.py restamp "applications/<company>-<role>"` | The updated résumé stamp after the résumé and claims checks pass |
+
+`form_blanks.js` reads the live page once per tab. The agent saves the result under `.claude/tmp/forms/` and passes it to `handover` and `report`. Replace `<tab>` with the saved file's name before `.json` and `N` with the number of forms requested. For a batch, pass the directory or the individual files to `report`.
+
+For an open-tab check, the agent supplies the browser's tab list to `pre` with `--tabs-file`. Without that list, the script reports that it skipped the tab check. A missing or stale master résumé review produces a note. The tailored résumé has its own review stamp.
+
+### Session and commit checks
+
+The hooks in `.claude/settings.json` and `.codex/hooks.json` report the current search state at session start and check changes as the agent works. At Stop, findings about files, claims and fill counts appear as warnings. Commit-time checks also warn. The account guard, automatic submission block and protections against exposing secrets or force-pushing still block those actions.
+
+At session start, `ghost.py` can mark a silent application `ghosted` once the chase date is at least `GHOST_DAYS` past, provided the record shows no newer activity or action owed by you. The default is 14 days. A reply can reopen the row. See [scripts/config.py](scripts/config.py) for this setting, your time zone and other preferences.
+
+You decide whether to commit or push. See [CLAUDE.md](CLAUDE.md) §10.
+
 ## Layout
 
-- `CLAUDE.md`: the operating manual the agent reads first. Start here (after `SETUP.md`).
-- `SETUP.md`: prerequisites, the by-hand version of `/setup`, and troubleshooting.
-- `.codex/`: Codex configuration, lifecycle-hook wiring, and repository command policy. Loads
-  `CLAUDE.md` directly rather than duplicating it.
-- `.agents/skills/`: Codex adapters for the canonical `/setup`, `/wave`, `/outreach`, and review
-  workflows.
-- `.mcp.json`: the one browser tool form filling needs (no keys).
-- `STRUCTURE.md`: where every file goes and how things are named.
-- `knowledge-base/`: canonical knowledge about *you*. `INDEX.md` maps it. Ships empty.
-- `scripts/`: the gates above, the session hooks, the account guard, `doctor.py`, `config.py` (your
-  optional settings), `render_cover.py` (cover letter PDF), checks on form answers (`why_check.py`,
-  `work_history_check.py`), `ghost.py`, `commit_guard.py`, and small `form_*.js` helpers that read a
-  live form.
-- `.claude/`: the commands (`/setup` to get started, `/wave` for applications, `/outreach` for
-  networking), `rules/` (the application protocol and the record formats), the five-pass review
-  workflow, and `settings.json` (the hooks).
-- `ops/` is this repo's own session record: `INDEX.md`, `DEBT.md` (known problems), `decisions/` (an
-  immutable ADR ledger), `log/activity.md`, `briefs/`, `reports/`, `notes/`, plus `STATE.md` and
-  `HANDOFF.md`, which the agent writes as it works.
-- `docs/`: the architecture diagram at the top of this file, and `DESIGN.md` (the tracker's look).
-- `applications/`: active per-job dossiers, one folder per job. The agent copies
-  `TEMPLATE-company-role/` to start one.
-- `resume/`: your current résumé (source, built PDF, fonts).
-- `projects/`: `CLAIMS-MANIFEST.md`, the list of work samples you link to and what each one shows,
-  so no message claims more than the linked page does.
-- `pipeline/`: the job crawler (`job-crawler/`: crawl, discover, free sources; no keys), the live
-  status tracker, and the send ledgers.
+| Path | What you'll find |
+|---|---|
+| [SETUP.md](SETUP.md) | Installation, manual setup and troubleshooting |
+| [CLAUDE.md](CLAUDE.md) | The operating manual |
+| [STRUCTURE.md](STRUCTURE.md) | Folder layout and naming |
+| [knowledge-base/](knowledge-base/INDEX.md) | Your facts, answers, preferences and optional interview material |
+| [resume/](resume/README.md) | Résumé source, fonts and PDF build instructions |
+| [applications/](applications/) | One dossier per job and the starting template |
+| [projects/CLAIMS-MANIFEST.md](projects/CLAIMS-MANIFEST.md) | Optional work samples and what each one supports |
+| [pipeline/](pipeline/) | The crawler, tracker and send ledgers |
+| [scripts/](scripts/) | Checks, document tools, browser helpers and settings |
+| [.claude/commands/](.claude/commands/) | Setup, application and outreach instructions |
+| [.claude/rules/](.claude/rules/) | Application protocol and record formats |
+| [.claude/agents/](.claude/agents/) | Research, writing, review and form-filling roles |
+| [.claude/workflows/](.claude/workflows/) | Dossier build and honesty review workflows |
+| [.agents/skills/](.agents/skills/) and [.codex/](.codex/) | Codex skills, configuration and hooks |
+| [ops/](ops/INDEX.md) | Session history, decisions, notes and handoffs |
+| [docs/](docs/) | The architecture picture and [tracker design guide](docs/DESIGN.md) |
 
 ## Typical asks
 
-- "Here's a job description; make me a tailored résumé and cover letter."
-- "I have an interview with X; prep me."
-- "Find new postings that fit, from any company's job board, free job feeds and web search."
-- "Research this company / role / comp band / work-authorization posture."
-- "Draft an outreach message to this person."
+- “Find teaching jobs within commuting distance and show me the strongest matches.”
+- “Here’s an electrician opening. Check the requirements and prepare my application.”
+- “I have a nursing interview. Help me practice with examples from my experience.”
+- “Compare the pay and hours in these accounting jobs.”
+- “Draft a message asking this person about a referral.”
 
-## What this is not
-
-This is not a mass-application spray tool, and it isn't built to be one. The single highest-leverage
-move in most job searches is a warm referral, not application volume (see `CLAUDE.md` §5). Form-fill
-automation exists to buy back the time that goes into research and outreach, not to replace them.
+Use `/wave` for applications and `/outreach` when you want to contact someone. The agent can also work from a single posting you bring it. You choose which applications and messages to send.

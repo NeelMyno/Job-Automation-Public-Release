@@ -1,5 +1,5 @@
 <!--
-This is file ★2 of 4. It is the sole authority on your legal work-eligibility status. Get this one
+This is file ★2 of 3. It is the sole authority on your legal work-eligibility status. Get this one
 exactly right: a wrong answer here doesn't just cost an offer, it can be caught by a background
 check after you've started a job. Ten minutes now saves a real problem later.
 
@@ -54,4 +54,4 @@ immigration attorney before you rely on it for a real decision.
 ## Related
 
 - `knowledge-base/12-application-answers.md` §3: the exact, form-ready wording and answers
-- `knowledge-base/01-profile-and-identity.md`: the rest of your identity context
+- `knowledge-base/00-facts.md`: the rest of your facts and identity context

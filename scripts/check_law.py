@@ -58,6 +58,7 @@ LAW_GLOBS = [
     ".claude/commands/*.md",
     ".claude/rules/*.md",         # path-scoped law files: the application protocol (CLAUDE.md §13
     #                                and §14 text) lives in `.claude/rules/application-protocol.md`
+    ".claude/agents/*.md",        # helper agents, if you add any
     ".claude/workflows/*.js",
     ".agents/skills/*/SKILL.md",
 ]
@@ -198,6 +199,7 @@ OWNED: list[dict] = [
         "restatement": re.compile(
             r"never\s+ship\s+a\s+r(?:e|\u00e9)sum(?:e|\u00e9)\s+or\s+cover\s+letter\s+without\s+\w+\s+"
             r"independent\s+review\s+passes"
+            r"|\bone\s+honesty\s+reviewer,\s+once\b"
             r"|the\s+deliverable\s+is\s+the\s+filled\s+form\s*[:.]\s*\w", re.I),
         "why": "The application protocol (the review passes, the dossier, the form-fill law) has "
                "one text. A command that restates it keeps the old version the day the protocol "
@@ -205,6 +207,21 @@ OWNED: list[dict] = [
         "instead": "point at `.claude/rules/application-protocol.md` (CLAUDE.md §13/§14 index it)",
     },
     # Your own rules go here. See the schema and worked example above.
+    {
+        "id": "facts-about-user",
+        "owner": "knowledge-base/00-facts.md",
+        # A retired fact file named as the source of truth, in either order. Mentioning an old
+        # path as retired or moved is fine; calling it the authority is the defect.
+        "restatement": re.compile(
+            r"(?:0[1567]-(?:profile-and-identity|skills-competencies|projects-portfolio|master-resume)"
+            r"|\bKB-0?[1567]\b)[^\n]{0,80}?(?:source\s+of\s+truth|single\s+source|canonical[\s-]facts|the\s+authority)"
+            r"|(?:source\s+of\s+truth|single\s+source|canonical[\s-]facts)[^\n]{0,80}?"
+            r"0[1567]-(?:profile-and-identity|skills-competencies|projects-portfolio|master-resume)",
+            re.I),
+        "why": "Personal facts live in one file, knowledge-base/00-facts.md, which replaced 01, 05, "
+               "06 and 07. A live file sending an agent to a retired file creates two answers.",
+        "instead": "point at `knowledge-base/00-facts.md`; résumé wording lives in `resume/resume.html`",
+    },
 ]
 
 # `§` is not exclusively ours, and neither is `ADR-NNNN`. Both integrity checks resolve against
@@ -222,7 +239,8 @@ SECTION_REF = re.compile(r"(?<!\d)§\s?(\d{1,2})(?:\.(\d+))?\b")
 FOREIGN_DOC_NEAR = re.compile(
     r"(?:\b(?:CFR|U\.?S\.?C|USC|Fed\.?\s*Reg)\b"                       # a statute
     r"|\b(?:User\s+Agreement|UA|ToS|EULA|Terms|Privacy\s+Policy)\b"    # an external agreement
-    r"|[\w./-]+\.md`?)"                                                # another named document
+    r"|[\w./-]+\.md`?"                                                 # another named document
+    r"|\bKB-?\d{1,2}\b)"                                               # a KB file by number ("KB-12 §5.6")
     r"[\s`*_,;:)\]'\"]{0,4}$", re.I)
 # …but CLAUDE.md naming ITSELF is the normal, correct form ("`CLAUDE.md` §13.2") and must stay checked.
 OWN_DOC_NEAR = re.compile(r"CLAUDE\.md`?[\s`*_,;:)\]'\"]{0,4}$", re.I)
@@ -492,9 +510,24 @@ CASES: list[tuple[str, str, str, bool]] = [
     ("a command restating the review-pass rule fires",
      ".claude/commands/wave.md",
      "Never ship a resume or cover letter without 5 independent review passes.", True),
+    ("a command restating the honesty-review rule fires",
+     ".claude/commands/wave.md",
+     "Before anything ships: one honesty reviewer, once, then the fact fix.", True),
+    ("an agent file restating it fires too",
+     ".claude/agents/helper.md",
+     "Send it to one honesty reviewer, once.", True),
     ("CLAUDE.md keeping the §13 heading must not fire",
      "CLAUDE.md",
      "### 13.1 Never ship a r\u00e9sum\u00e9 or cover letter without 5 independent review passes", False),
+    ("a KB file section pointer must not fire as dangling CLAUDE.md section",
+     "knowledge-base/12-application-answers.md",
+     "Short note text is owned by KB-12 §5.6.", False),
+    ("a doc calling a retired KB file the source of truth fires",
+     "README.md",
+     "Read `knowledge-base/07-master-resume.md` as the source of truth for employment.", True),
+    ("a note mentioning a retired file without authority phrasing must not fire",
+     "knowledge-base/INDEX.md",
+     "The old `07-master-resume.md` was folded into `knowledge-base/00-facts.md`.", False),
     ("a pointer to the protocol must not fire",
      ".claude/commands/wave.md",
      "Follow `.claude/rules/application-protocol.md` for the review passes.", False),

@@ -89,9 +89,17 @@ INMAIL_REFILL_DAY: int | None = None
 # check off.
 WORK_AUTH_MENTION_CHECK: bool = True
 
-# slop_check.py: when True, its two narrow TO FIX shapes fail the check and stop the turn. Set False
-# to make every finding a second look that is printed for a re-read and blocks nothing.
-SLOP_CHECK_BLOCKS: bool = True
+# resume_gate.py optional style rules.
+# RESUME_ALLOW_FIRST_PERSON: True (default) leaves first-person phrasing ("I", "we", "my") to your
+# preference; False requires verb-first bullets with no first-person pronouns.
+RESUME_ALLOW_FIRST_PERSON: bool = True
+# RESUME_ALLOW_TAGLINE: True (default) allows a tagline line between your title and contact line;
+# False forbids one.
+RESUME_ALLOW_TAGLINE: bool = True
+
+# file_inbox.py: when True, session startup checks ~/Downloads and ~/Desktop for files that look
+# like job-search inputs and lists them without moving anything. Off by default.
+FILE_INBOX_CHECK: bool = False
 
 # hooks.py: the record reflex at the end of a turn (CLAUDE.md §7). Set False to turn it off.
 RECORD_REFLEX: bool = True
@@ -112,6 +120,13 @@ PASTE_KIT_ATS_HOSTS: tuple[str, ...] = ()
 # default) means the check stays off: a fresh clone's "origin" is the public template, which you
 # never push to, so counting commits ahead of it would warn forever about nothing.
 PUSH_REMOTE: str | None = None
+
+# render_cover.py: print your city and state in the cover-letter header.
+COVER_SHOW_LOCATION: bool = True
+
+# writer_packet.py: a folder outside this repo with your own VOICE.md and bank.md writing samples.
+# Optional. The samples in knowledge-base/17 and 18 are used either way.
+VOICE_DIR: str | None = None
 
 # throughput.py: names of work-sample sources you have retired (an old portfolio, a project you no
 # longer show). Any image under a dossier's snippets/ or attachments/ that cites one is flagged.

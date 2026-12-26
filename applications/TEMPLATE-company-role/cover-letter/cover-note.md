@@ -1,7 +1,6 @@
 # Cover note: Company, Role Title
 
-Built [when/how, from which JD + facts files]. Checks: [ ] `voice_check.py --sendable` clean (hard facts only) · [ ] fresh read-aloud review per
-`knowledge-base/17-writing.md` done.
+Built [when/how, from which JD + facts files]. Checks: [ ] `voice_check.py --sendable` clean (hard facts only) · [ ] honesty review done (facts, citations and hard-ban phrases).
 
 <!-- The gate parses this file by splitting on a bare "---" line: everything between the first
      and second "---" is the actual sendable letter. Keep that fence exactly as shown. -->
@@ -25,9 +24,9 @@ Thanks,
 No work-authorization claims appear in the letter above; those answers live only in the form,
 sourced from `knowledge-base/12-application-answers.md` §3.
 
-## Facts used
+# Sentence sources
 
-[One line: each fact the letter states and where it came from (a `knowledge-base/` file or a stored source).]
+[One line per sentence or claim: where each fact came from (`00-facts.md` `F-` ID, `KB18-` ID, or `sources/<file>`).]
 
 ## Cards played
 

@@ -113,8 +113,9 @@ def short_name(heading: str) -> str:
     # ...and on the first comma: "Alex Lee, Regional Dispatch Supervisor, named on this
     # posting" is a common heading style. Without the comma split the "name" runs to a dozen words,
     # is_queue_person() refuses it, and the person silently vanishes from every bucket.
-    n = re.split(r"\s+\u2014\s+|\s+·\s+|\s+-\s+|,\s+", heading.strip(), maxsplit=1)[0].strip().strip("*_`")
-    n = re.sub(r"^\d+\s*[·.)]\s*", "", n)
+    # ...and on a colon: "1 · Sam Lee: hiring manager" is the shape /outreach writes.
+    n = re.sub(r"^\d+\s*[·.)]\s*", "", heading.strip())
+    n = re.split(r"\s+\u2014\s+|\s+·\s+|\s+-\s+|,\s+|:\s+", n, maxsplit=1)[0].strip().strip("*_`")
     if n.count("(") > n.count(")"):
         n = n[:n.rindex("(")].strip()
     return n
@@ -234,6 +235,14 @@ class Queue:
     budget: dict = field(default_factory=dict)         # company -> sends today
     inmail: str = ""
 
+    def owed_now(self) -> list:
+        """Replies owed today or overdue (days >= 0)."""
+        return [w for w in self.owed_reply if (w[3] or 0) >= 0]
+
+    def dated_ahead(self) -> list:
+        """Future-dated next steps (days < 0), sorted soonest first."""
+        return sorted((w for w in self.owed_reply if (w[3] or 0) < 0), key=lambda r: str(r[2]))
+
 
 class NoTracker(FileNotFoundError):
     """There is no tracker to derive a queue from, so nothing was checked."""
@@ -244,7 +253,8 @@ def build(repo: Path = REPO, today: date | None = None) -> Queue:
     q = Queue()
     if not (repo / "pipeline" / "tracker.html").is_file():
         raise NoTracker("no tracker yet (pipeline/tracker.html): not checked.")
-    tracker = (repo / "pipeline" / "tracker.html").read_text(errors="ignore")
+    from records import plain_quotes
+    tracker = plain_quotes((repo / "pipeline" / "tracker.html").read_text(errors="ignore"))
     apps, net = tracker_rows(tracker)
 
     # roster: every LIVE application dossier's referrals.md people
@@ -413,13 +423,19 @@ def report(q: Queue) -> str:
         L.append(title if rows else title + " none")
         L.extend(fmt(r) for r in rows)
         L.append("")
-    if q.owed_reply:
-        L.append(f"🔴🔴 YOU OWE A REPLY: warm leads going cold, act NOW ({len(q.owed_reply)}):")
+    now, ahead = q.owed_now(), q.dated_ahead()
+    if now:
+        L.append(f"🔴🔴 YOU OWE A REPLY: warm leads going cold, act NOW ({len(now)}):")
         L.extend(f"   • {nm} ({co}): {what} (owed {days}d, since {since})"
-                 for nm, co, since, days, what, _rank in q.owed_reply)
+                 for nm, co, since, days, what, _rank in now)
         L.append("")
-    sec(f"🔴 NO-ROSTER: live application, zero outreach people ({len(q.no_roster)}):", q.no_roster,
-        lambda r: f"   {r[1]} [{r[2]}]: {r[0]} has no referrals.md people; research + roster first")
+    if ahead:
+        L.append(f"📅 Dated ahead ({len(ahead)}): a next step on a set date, not owed yet")
+        L.extend(f"   • {nm} ({co}): {what} (on {since})"
+                 for nm, co, since, days, what, _rank in ahead)
+        L.append("")
+    sec(f"🗂 NO-ROSTER: live application, no outreach built (on demand: /outreach <dossier>) ({len(q.no_roster)}):",
+        q.no_roster, lambda r: f"   {r[1]} [{r[2]}]: {r[0]}")
     sec(f"✍️ NEEDS-DRAFT: rostered, message incomplete ({len(q.needs_draft)}):", q.needs_draft,
         lambda r: f"   {r[0]}: {r[1]} ({r[2]})")
     sec(f"📮 READY-TO-SEND: gated copy exists, never contacted ({len(q.ready)}):", q.ready,
@@ -500,6 +516,9 @@ def _selftest_body() -> int:
     finally:
         config = _saved_cfg
     check("today comes from the configured zone (config.local_now), not the machine clock", _zone_ok)
+    check("the heading /outreach writes gives the bare name",
+          short_name("1 · Sam Lee: hiring manager") == "Sam Lee" and is_queue_person(short_name("1 · Sam Lee: hiring manager"))
+          and not is_queue_person(short_name("Status: on hold")))
     check("the fixture's portfolio value is its own, never the user's knowledge-base/01",
           outreach_format.portfolio_url() == "example.com")
     with tempfile.TemporaryDirectory() as td:
@@ -577,6 +596,15 @@ def _selftest_body() -> int:
         # the warm-lead reminder engine
         check("fu=me surfaces as an owed reply, sorted refer-first (the lead you can't lose)",
               [x[0] for x in q.owed_reply] == ["Jordan Kim", "Sam Hooli"])
+        _qa = build(r, today=date(2031, 5, 19))  # Jordan's fu is 2031-05-20, Sam's 2031-05-26
+        _rep = report(_qa)
+        _now_part = _rep.split("📅 Dated ahead", 1)[0]
+        check("a future-dated fu=me appears under 'Dated ahead', not under 'act NOW' and never 'owed -'",
+              [x[0] for x in _qa.dated_ahead()] == ["Jordan Kim", "Sam Hooli"]
+              and not _qa.owed_now() and "act NOW" not in _now_part
+              and "Jordan Kim" in _rep.split("📅 Dated ahead", 1)[-1] and "owed -" not in _rep)
+        check("NO-ROSTER reports on-demand /outreach without a red alarm",
+              "NO-ROSTER" in _rep and "/outreach <dossier>" in _rep and "🔴 NO-ROSTER" not in _rep)
         check("fu=them past the silence threshold becomes a nudge (followup_due)",
               "Alex Hooli" in [x[0] for x in q.followup_due])
         check("fu=them under the threshold is NOT yet due",

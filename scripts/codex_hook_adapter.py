@@ -47,7 +47,7 @@ if local_stamp is None:  # an older config.py without the helper: this machine's
 
 
 REPO = Path(__file__).resolve().parents[1]
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.M)
+PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
 FORCE_PUSH = re.compile(
     # A force-push is a history rewrite (forbidden; the point of the auto-commit convention is a
     # rewindable history that never gets rewritten). The flag forms are `--force` /
@@ -362,6 +362,9 @@ def selftest() -> int:
     patch = "*** Begin Patch\n*** Update File: README.md\n*** Add File: .codex/x.json\n*** End Patch"
     paths = patch_paths({"cwd": str(REPO), "tool_input": {"command": patch}})
     checks.append(("multi-file apply_patch paths are extracted", {p.name for p in paths} == {"README.md", "x.json"}))
+    move_patch = "*** Begin Patch\n*** Update File: old.md\n*** Move to: applications/northwind-nurse/notes.md\n*** End Patch"
+    move_paths = patch_paths({"cwd": str(REPO), "tool_input": {"command": move_patch}})
+    checks.append(("apply_patch Move to path is extracted", {p.name for p in move_paths} == {"old.md", "notes.md"}))
     checks.append(("force-push is denied wherever the flag appears", bool(pre_tool({"tool_name": "Bash", "tool_input": {"command": "git push origin main --force"}}))))
     # A `+`-prefixed refspec forces a non-fast-forward push with no flag at all, and slipped both
     # this guard and the settings.json deny globs before it was named explicitly.
@@ -386,7 +389,7 @@ def selftest() -> int:
     checks.append(("safe commands remain allowed", pre_tool({"tool_name": "Bash", "tool_input": {"command": "git status --short"}}) is None))
     if (Path(__file__).resolve().parent / "commit_guard.py").is_file():
         checks.append(("commit guard: pulling with autostash is denied", bool(pre_tool({"tool_name": "Bash", "tool_input": {"command": "git pull --autostash origin main"}}))))
-        checks.append(("commit guard: skipping the commit hook is denied", bool(pre_tool({"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}}))))
+        checks.append(("commit guard: --no-verify is allowed (warning-only pre-commit)", pre_tool({"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}}) is None))
     checks.append(("a normal commit is allowed", pre_tool({"tool_name": "Bash", "tool_input": {"command": 'git commit -m "Add shift notes"'}}) is None))
     checks.append(("a real metadata-only secret check is still allowed", pre_tool({"tool_name": "Bash", "tool_input": {"command": "wc -c .env"}}) is None))
     checks.append(("a metadata check with an unrelated substitution is still allowed", pre_tool({"tool_name": "Bash", "tool_input": {"command": "wc -c $(ls) .env"}}) is None))

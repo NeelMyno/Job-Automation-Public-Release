@@ -17,8 +17,8 @@ the knowledge base, your résumé source, the crawler settings. It finds company
 runs a health check, fixes what it can, and tells you plainly what is still open. You never have to
 edit a file by hand unless you want to.
 
-Then type **`/wave`** (Codex: `$wave`) and it finds the best matches, tailors your résumé and cover
-letter, and fills the application forms for you to review and submit.
+Then type **`/wave`** (Codex: `$wave`) and it finds the best matches, tailors your résumé, writes a
+cover letter where the form takes one, and fills the application forms for you to review and submit.
 
 ## 0. What you're setting up
 
@@ -36,8 +36,10 @@ repo uses a placeholder; you provide the real content.
 - **Get the repo onto your computer.** On this repo's GitHub page, click the green **Code** button: copy the URL
   and run `git clone <that URL>`, or pick **Download ZIP** and unzip it. Your job-search facts will live in this
   folder, so keep your copy private (a private fork or just a local folder); never push your filled-in
-  copy to a public repo. Open a terminal (macOS: Terminal; Windows: PowerShell) and `cd` into the
-  folder. Every command in this guide runs from there. With a ZIP copy and Codex, always start
+  copy to a public repo. Then open a terminal in that folder. Mac: open **Terminal**
+  (Cmd+Space, type "Terminal"), type `cd ` with a space, drag the folder onto the window and press Return.
+  Windows: open the folder in File Explorer, click the address bar, type `cmd` and press Enter.
+  Every command in this guide runs from there. With a ZIP copy and Codex, always start
   `codex` from this top folder, not a subfolder: without git, that is how its checks find the repo. On Windows, type `py` where this guide says
   `python3`.
 - **Claude Code or Codex**, whichever agent you use. You install it once and sign in with your own
@@ -62,7 +64,7 @@ repo uses a placeholder; you provide the real content.
   - PyMuPDF (`pymupdf`) lets the résumé gate and the grounding gate read the rendered PDFs. Without
     it `resume_gate.py` fails and `verify_claims.py` refuses any dossier that holds a PDF.
 - **Optional: `pdftotext` and `pdfinfo`** (both part of poppler: macOS `brew install poppler`,
-  Ubuntu/Debian `apt install poppler-utils`). The five-pass review reads your PDF with `pdftotext`,
+  Ubuntu/Debian `apt install poppler-utils`). The honesty review reads your PDF with `pdftotext`,
   and `render_cover.py` counts the cover letter's pages with `pdfinfo`. Without them the reviewers
   read the PDF another way and the page count comes from the PDF itself.
 - **Optional: a recent git.** On commit, a git hook local to your copy checks your records. A git
@@ -89,23 +91,23 @@ python3 scripts/doctor.py --fill   # only what form filling needs
 
 ## 2. The by-hand way: the files the agent would fill for you
 
-Files 1 to 4 are required; files 5 and 6 are strongly recommended (`/setup` fills both when you
+Files 1 to 3 are required; files 4 and 5 are strongly recommended (`/setup` fills both when you
 answer its hard-stops and writing-samples questions). Everything else in `knowledge-base/` is optional depth.
 
-1. **`knowledge-base/01-profile-and-identity.md`**: your name, contact info, education, positioning.
+1. **`knowledge-base/00-facts.md`**: your single fact sheet: name, contact info, education, work
+   history, projects, verified numbers, skills, tools, and §9's machine block (`resume-employment`
+   and `canonical-facts`: fill in your real entries and `exact:` lines; leave `never:`/`number:`
+   empty for now).
 2. **`knowledge-base/02-work-authorization.md`**: your legal work-eligibility status, in your own
    words. Read the file's own instructions carefully; this is the highest-stakes file in the repo.
    Talk to an immigration professional if your situation is complex. This repo is not legal advice.
-3. **`knowledge-base/07-master-resume.md`**: your résumé content, including the
-   `` ```canonical-facts``` `` block (fill in the `exact:` lines with your real contact info; leave
-   `never:`/`number:` empty for now).
-4. **`knowledge-base/12-application-answers.md`**: the autofill source of truth. §0-§2 are quick.
+3. **`knowledge-base/12-application-answers.md`**: the autofill source of truth. §0-§2 are quick.
    **§3 (work authorization) is the one to slow down on**: it must match what you wrote in file 2,
    phrased the ways forms actually ask.
-5. **`knowledge-base/11-preferences-and-conventions.md`** (strongly recommended): your two hard-stop
+4. **`knowledge-base/11-preferences-and-conventions.md`** (strongly recommended): your two hard-stop
    categories (`CLAUDE.md` §5) and a few defaults you decide once, such as "commit locally as I go"
    or "don't commit" (`CLAUDE.md` §10).
-6. **`knowledge-base/17-writing.md`** (strongly recommended): two or three things you wrote yourself,
+5. **`knowledge-base/17-writing.md`** (strongly recommended): two or three things you wrote yourself,
    and any phrase you never use. This is how the agent learns to sound like you.
 
 Check your work:
@@ -117,8 +119,8 @@ python3 scripts/visa_gate.py        # exit 3 until §3 is filled in and an appli
 
 ## 3. Your résumé's source file
 
-`resume/resume.html` is a placeholder résumé matching `knowledge-base/07-master-resume.md`. Edit it
-directly (plain HTML/CSS) or let the agent do it from KB-07. Render it:
+`resume/resume.html` is a placeholder résumé matching `knowledge-base/00-facts.md`. Edit it
+directly (plain HTML/CSS) or let the agent do it from `00-facts.md`. Render it:
 ```
 weasyprint resume/resume.html resume/your_name_resume.pdf
 python3 scripts/resume_gate.py      # one page, filled, current employer listed
@@ -132,8 +134,9 @@ more, never pad: keep the short page, and the result stays an open item you deci
 Jobs come from four places, and none of them is a fixed list. The crawler reads the first three;
 the agent's own web search covers the fourth:
 
-1. **Company job boards** on Greenhouse, Lever, Ashby, SmartRecruiters, Workable and Workday. You
-   don't type these in. The agent finds them:
+1. **Company job boards** on Greenhouse, Lever, Ashby, SmartRecruiters, Workable, BambooHR, Rippling,
+   Gem, Recruitee, Breezy, Pinpoint and Polymer, plus Workday, Oracle, Eightfold and Phenom boards
+   once the agent has a link to one. You don't type these in. The agent finds them:
    ```
    python3 pipeline/job-crawler/discover.py --sweep             # finds companies posting your titles
    python3 pipeline/job-crawler/discover.py --company "Acme"    # a company you name
@@ -149,8 +152,8 @@ the agent's own web search covers the fourth:
 2. **Free job APIs** listed in `pipeline/job-crawler/sources.yaml` (several remote-job feeds on by
    default, others you can switch on, including a free-key one for US federal jobs).
 3. **The monthly Hacker News "Who is hiring" thread.**
-4. **Any posting found by web search.** Workday boards come in only through links (`--urls`).
-   iCIMS, Taleo, Oracle, SuccessFactors, hospital and school-district career sites and other systems
+4. **Any posting found by web search.** Workday, Oracle, Eightfold and Phenom boards come in only
+   through links (`--urls`). iCIMS, Taleo, SuccessFactors, hospital and school-district career sites and other systems
    aren't read directly. For those employers the agent finds the posting by web search, adds it to
    your tracker as a `lead` row, ranks it with everything else, and still fills the application form
    for you.
@@ -175,7 +178,8 @@ why. `pipeline/job-crawler/README.md` has the full detail.
 ## 5. Optional depth (do these as you go, not all at once)
 
 - `knowledge-base/03-career-narrative.md`: your story material.
-- `knowledge-base/04-`, `05-`, `06-`: deeper experience, skills and projects the résumé pulls from.
+- `knowledge-base/04-experience-detail.md`: deeper story material behind `00-facts.md` (skills,
+  projects, and résumé facts now live in `00-facts.md`).
 - `knowledge-base/08-application-playbook.md`: ships filled in already; read it, don't skip it.
 - `knowledge-base/10-tooling-stack.md`: ships mostly filled in; add anything extra you use.
 - `knowledge-base/13-` to `16-`: advanced, useful once the basics work.
@@ -194,8 +198,8 @@ why. `pipeline/job-crawler/README.md` has the full detail.
 ```
 /wave
 ```
-It picks the best matches from what the crawler found, researches each one, tailors your résumé and
-cover letter, runs the five-pass review, then **fills each application form in its browser window
+It picks the best matches from what the crawler found, researches each one, tailors your résumé, writes
+your answers and a cover letter where the form takes one, runs one honesty review, then **fills each application form in its browser window
 and hands it to you to check and submit.** Before it builds anything for a posting that asks for more
 years than you have, it shows you that line and your years and asks whether to skip it; nothing is
 skipped without your yes. See `.claude/commands/wave.md` for the procedure and
@@ -210,7 +214,7 @@ For outreach (referrals, follow-ups), run `/outreach` in a **separate** session;
 python3 scripts/doctor.py
 python3 scripts/hooks.py --session-start
 for f in scripts/*.py; do python3 "$f" --selftest >/dev/null 2>&1 && echo "ok   $f" || echo "FAIL $f"; done
-(cd pipeline/job-crawler && for t in test_*.py; do python3 "$t"; done; for s in config_files discover locations sources titles; do python3 "$s.py" --selftest; done)
+(cd pipeline/job-crawler && for t in test_*.py; do python3 "$t"; done; for s in ats_more comp config_files discover enterprise locations sources titles; do python3 "$s.py" --selftest; done)
 ```
 Every selftest passes on a fresh clone, before you've written a single real fact about yourself.
 A failure on a completely fresh clone is a bug in the
@@ -257,9 +261,8 @@ repo, not something wrong with your setup.
   (`doctor.py` says which you have). If the command fails, it needs Pango/Cairo/GDK-PixBuf: on macOS
   `brew install pango` (or `brew install weasyprint` for the command alone), on Ubuntu/Debian
   `apt install libpango-1.0-0 libpangocairo-1.0-0`.
-- **A commit is refused.** The message names the row to fix and the shape it should have
-  (`.claude/rules/records-format.md`). Fix that row, `git add` the file, and commit again. Nothing
-  was lost; the commit just didn't happen.
+- **A commit prints `COMMIT WARNING`.** The commit went through. The message names a row, a claim or a
+  check to fix, and the command that checks it again. Fix it when you're ready and commit again.
 - **A company you still hear from was marked ghosted.** Tell the agent; it sets the status back and
   records the reply. To keep a row from being ghosted at all, put "no auto-ghost" in its `next` field.
 - **`visa_gate.py` says "not filled in yet"** → correct until you finish

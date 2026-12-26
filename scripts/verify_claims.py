@@ -18,11 +18,12 @@ WHAT IT ENFORCES
 On every piece of OUTBOUND copy in an application dossier (the referral messages, the sendable
 cover-letter body, the form answers):
 
-  R0  STRUCTURE     `referrals.md` must exist, stored sources must exist, and `## The
-                     messages` must be locatable. Also FAILS CLOSED per person: a section
-                     carrying a bold message label (Note/DM/Connection note/etc.) from
-                     which no sendable body could be parsed is a loud finding, never a
-                     silent pass, because it means every rule below ran on nothing.
+  R0  STRUCTURE     Stored sources must exist, and a `referrals.md` that exists must
+                     have a locatable `## The messages` (outreach is built on demand by
+                     /outreach: no referrals.md is normal, and R1/R2/R4/R7 are then
+                     named not applicable in the NOT-checked line). Also FAILS CLOSED per
+                     person: a section carrying a bold message label from which no
+                     sendable body could be parsed is a loud finding, never a silent pass.
   R1  QUOTATION      Every quoted string must appear verbatim in a file under `sources/`,
                      and, when the copy attributes it to a PERSON, in a file that
                      plausibly belongs to THAT person. A job posting may never source a
@@ -88,13 +89,31 @@ cover-letter body, the form answers):
                      a false framing of your own work reaches a draft. Every pattern must
                      be ANCHORED to your own employer/domain, so this rule never fires on a
                      TARGET company that is truthfully described the same way.
+  R13 SOURCE SLOT    (Deck mode, `--deck <dir>`) Every slide that states a figure or a
+                     generalization carries a source (`data-source` on the slide or a
+                     `source:` line under its id in deck notes). Opt out with
+                     `data-claims="none"`.
+  R14 SLIDE CAP      (Deck mode, `--deck <dir>`) Declares its round (`deck-round`) and
+                     fits within round slide cap (`first-call`: 4) and `deck-minutes`
+                     against `data-budget-sec`.
+  R15 REAL SCREENS   (Deck mode, `--deck <dir>`) Every raster image in the deck is a
+                     registered real-screen asset under `projects/*/assets/` named in a
+                     `SOURCES.md` beside it, by path or identical bytes.
+  R16 JD MAP         `jd-map.md`: the requirements table exists; each row's Type is
+                     must/preferred/hard-gate/posting and Fit is STRONG/ADJACENT/GAP (a
+                     posting row: n/a); every cited ID resolves (`F-` in `00-facts.md`,
+                     `KB18-C/S/O/R` in `18-in-your-own-words.md`, `KB-12 §N` in
+                     `12-application-answers.md`, `posting: <file>` exists); must and
+                     preferred rows cite evidence about you; every GAP has a row under
+                     `## Gap closers`. A resume PDF rendered on or after 2026-12-25 with
+                     no `jd-map.md` is a finding.
 
 THE BIGGEST SCOPE GAP, NAMED: THIS GATE READS ONLY WHAT `sendable_blocks()` COLLECTS:
 referrals.md, cover-letter/cover-note.md, and application.md form answers, plus, for R9/R10/R12,
-the résumé and cover-letter files themselves. Anything outside those files is invisible to it.
-Automated coverage of the primary artifacts narrows this gap; it does not close it. A human
-review pass remains the only thing that catches general semantic drift in a sentence that touches
-none of the above.
+the résumé and cover-letter files themselves (and prep surfaces for R9b). Anything outside those
+files is invisible to it. Automated coverage narrows this gap; it does not close it. One honesty
+review remains the only thing that catches general semantic drift in a sentence that touches none
+of the above.
 
 SCOPE LIMIT, STATED PLAINLY: R1/R2/R4/R7 sweep `referrals.md` ONLY. R3/R5/R6/R10/R12 sweep the
 wider sendable set (cover-note body + application.md answers + résumé/cover-letter artifacts). So
@@ -152,12 +171,14 @@ the one thing this script cannot detect. Don't.
 
 USAGE
     python3 scripts/verify_claims.py "applications/<company>-<role>"
+    python3 scripts/verify_claims.py --deck "applications/<dossier>/deck"
     python3 scripts/verify_claims.py --selftest      # asserts the gate catches every rule
 
 Exit 0 = clean. Exit 1 = something unsourced is about to be sent to a real human.
 """
 
 from __future__ import annotations
+import html
 import re
 import sys
 import textwrap
@@ -254,8 +275,26 @@ def get_link_re() -> re.Pattern | None:
     _LINK_RE_LOADED = True
     manifest = load_manifest()
     domain = manifest.get("domain") if manifest else None
-    _LINK_RE_CACHE = re.compile(re.escape(domain) + r"/([a-z0-9-]+)") if domain else None
+    _LINK_RE_CACHE = re.compile(re.escape(domain) + r"/([a-z0-9][a-z0-9_.#/-]*)") if domain else None
     return _LINK_RE_CACHE
+
+
+def resolve_link_path(path: str, aliases: dict) -> str | None:
+    """Map a linked path to its manifest section: the longest known prefix, by segment.
+
+    `work/audit/` and `work/audit/#sec` -> audit; `cases/old/index` -> target section;
+    `resume/sample.pdf` -> resume. None = no section knows this path.
+    """
+    p = path.split("#", 1)[0].strip("/.-_")
+    parts = [s for s in p.split("/") if s]
+    while parts and parts[-1] in ("index", "index.html"):
+        parts.pop()
+    while parts:
+        key = "/".join(parts)
+        if key in aliases:
+            return aliases[key]
+        parts.pop()
+    return None
 
 
 # Work-claim nouns R10 verifies against a linked slug's `shows:` list. They are YOURS: the
@@ -299,7 +338,7 @@ def load_manifest() -> dict | None:
         if raw.startswith("## "):
             slug = raw[3:].strip().lower()
             cur = {"shows_parts": [], "never": [], "aliases": [], "link_only": False,
-                   "source": "", "shows_line": lineno}
+                   "no_page": False, "source": "", "shows_line": lineno}
             sections[slug] = cur
             continue
         # The top-level `domain:` header line, read wherever it sits (normally before
@@ -316,23 +355,26 @@ def load_manifest() -> dict | None:
             if cm:
                 claim_nouns += [norm(n) for n in cm.group(1).split(",") if n.strip()]
             continue
-        m = re.match(r"(aliases|scope-line|shows|never-claim-here|source-of-truth|check):\s*(.*)", raw)
+        m = re.match(r"(route|aliases|scope-line|shows|never-claim-here|source-of-truth|check):\s*(.*)", raw)
         if not m:
             continue
         key, val = m.group(1), m.group(2).strip()
-        if key == "aliases":
-            cur["aliases"] += [norm(a) for a in val.split(",") if a.strip()]
+        if key in ("route", "aliases"):
+            cur["aliases"] += [norm(a).strip("/") for a in val.split(",") if a.strip()]
         elif key in ("scope-line", "shows"):
             cur["shows_parts"].append(norm(val))
             if key == "shows" and "_first_shows" not in cur:
                 cur["_first_shows"] = True
                 cur["shows_line"] = lineno  # AMBER messages point at the first shows: line
         elif key == "never-claim-here":
-            cur["never"] += [(norm(t), lineno) for t in val.split(",") if t.strip()]
+            # Split on list commas only, never on thousands separators (e.g. "1,250, old metric").
+            cur["never"] += [(norm(t), lineno) for t in re.split(r",(?!\d{3}(?!\d))", val) if t.strip()]
         elif key == "source-of-truth":
             cur["source"] = val
         elif key == "check" and val == "link-only":
             cur["link_only"] = True
+        elif key == "check" and val == "no-page":
+            cur["no_page"] = True
     if not sections:
         return None
     aliases: dict = {}
@@ -361,25 +403,33 @@ def check_link_claims(where: str, block: str, findings: list, entry_scope: bool 
     if link_re is None:
         return  # no manifest, or no `domain:` line; nothing to check (fail-safe)
     nb = norm(block)
-    slugs = list(dict.fromkeys(link_re.findall(nb)))  # ordered, deduped
-    if not slugs:
+    links = list(dict.fromkeys((m.group(0).rstrip("/.-_"), m.group(1))
+                               for m in link_re.finditer(nb)))  # ordered, deduped
+    if not links:
         return
     manifest = load_manifest()
     if manifest is None:
         return  # check_dossier already raised the loud MISSING finding once
-    domain = manifest.get("domain") or "your-domain"
     sentences = re.split(r"(?<=[.!?])\s+", nb)
-    for raw_slug in slugs:
-        slug = manifest["aliases"].get(raw_slug)
+    for link, path in links:
+        slug = resolve_link_path(path, manifest["aliases"])
         if slug is None:
             findings.append(Finding(
                 "R10", where,
-                f"RED: unknown slug '{domain}/{raw_slug}': no section in "
+                f"RED: unknown link '{link}': no section in "
                 "projects/CLAIMS-MANIFEST.md. Either the link is wrong (a 404 in copy a "
                 "real person will click), or a new case study deployed and the manifest "
                 "was not updated. Fix the link or add the section; never ignore this."))
             continue
         sec = manifest["sections"][slug]
+        if sec.get("no_page"):
+            findings.append(Finding(
+                "R10", where,
+                f"RED: '{link}' links a page that does not exist on the live site "
+                f"(projects/CLAIMS-MANIFEST.md section '{slug}', check: no-page): it redirects "
+                "or 404s, so claims beside it are false about the link. Drop the link or point "
+                "at a live page."))
+            continue
         if sec["link_only"]:
             continue
         never_hay = " ; ".join(t for t, _ in sec["never"])
@@ -388,7 +438,7 @@ def check_link_claims(where: str, block: str, findings: list, entry_scope: bool 
             if term in nb:
                 findings.append(Finding(
                     "R10", where,
-                    f"RED: '{term}' appears in the same block/entry as a {domain}/{raw_slug} "
+                    f"RED: '{term}' appears in the same block/entry as a {link} "
                     f"link, and the published artifact does not support it "
                     f"(projects/CLAIMS-MANIFEST.md:{lineno}, never-claim-here). The claim may be "
                     f"career-true, but next to THIS link it is false about the link. "
@@ -398,13 +448,13 @@ def check_link_claims(where: str, block: str, findings: list, entry_scope: bool 
         if entry_scope:
             scopes = [nb]
         else:
-            scopes = [s for s in sentences if f"{domain}/{raw_slug}" in s]
+            scopes = [s for s in sentences if link in s]
         for scope in scopes:
             for noun in work_claim_nouns():
                 if noun in scope and noun not in sec["shows"] and noun not in never_hay:
                     findings.append(Finding(
                         "R10", where,
-                        f"AMBER: work-claim noun '{noun}' sits next to the {domain}/{raw_slug} "
+                        f"AMBER: work-claim noun '{noun}' sits next to the {link} "
                         f"link but is not in that slug's shows: list "
                         f"(projects/CLAIMS-MANIFEST.md:{sec['shows_line']}). Either the claim does "
                         f"not belong beside this link, or the manifest is stale; reconcile "
@@ -508,7 +558,7 @@ PRESEND_ITEMS = [
     ("FULL-TEXT", "the primary posting's full text is stored in the dossier as jd-<slug>.md (or, if it is kept with the other sources, under sources/ with jd/posting in its name) and was read"),
     ("MEDIA", "every image/video attached to the posting was VIEWED WITH EYES and stored (or 'none attached' stated after checking)"),
     ("NO-ANSWERED-QUESTIONS", "every question in the outbound copy was checked against the full posting INCLUDING its media; none asks what the posting already answers"),
-    ("PERSON", "the recipient's profile AND their public WORK (portfolio, posts, writing) were hunted, fetched, and stored under sources/, or a per-person NOTHING-FOUND is recorded; messages may reference only fetched work"),
+    ("PERSON", "the recipient's profile AND their public WORK (portfolio, posts, writing) were hunted, fetched, and stored under sources/, or a per-person NOTHING-FOUND is recorded; messages may reference only fetched work. A dossier with no message to a named person (outreach is on demand) says so on this line: the cover and answers name no person"),
     ("COMPANY", "the company's official site and careers/ATS surface were checked this session"),
     ("ABSENCE-CLAIMS", "every 'not stated / does not exist' claim names exactly which surfaces were checked"),
 ]
@@ -571,7 +621,7 @@ JD_FILENAME_RE = re.compile(r"(?:^|[-_])(jd|job|jobs|jobdesc|posting|postings|re
 def stored_posting(folder: Path) -> list[Path]:
     """Where a dossier keeps its job posting: `jd-*.md` at the dossier root (the template's place),
     or a jd/posting-named file under sources/. Either one satisfies R8 FULL-TEXT."""
-    found = sorted(folder.glob("jd-*.md"))
+    found = sorted(p for p in folder.glob("jd-*.md") if p.name != "jd-map.md")
     src = folder / "sources"
     if src.is_dir():
         found += [p for p in sorted(src.glob("*.md")) if JD_FILENAME_RE.search(p.stem.lower())]
@@ -672,6 +722,8 @@ def load_sources(folder: Path) -> Sources:
         for f in sorted(sdir.glob("*.md")):
             files.append(SourceFile(f"sources/{f.name}", f.read_text(encoding="utf-8", errors="replace")))
     for f in sorted(folder.glob("jd-*.md")):
+        if f.name == "jd-map.md":  # the agent's own map: it can never source a quotation
+            continue
         files.append(SourceFile(f.name, f.read_text(encoding="utf-8", errors="replace")))
     return Sources(files)
 
@@ -890,6 +942,13 @@ def sendable_blocks(folder: Path) -> list[tuple[str, str, frozenset[str]]]:
             body = "\n".join(l.lstrip("> ") for l in m.group(1).splitlines() if l.startswith(">"))
             if body.strip():
                 out.append(("application.md · a form answer", body, frozenset()))
+        # The template's shape: `3. "<question as printed>" -> <answer>` under `## Draft answers`.
+        for sec in re.findall(r"(?ms)^##[ \t]+Draft answers\b[^\n]*\n(.*?)(?=^##[ \t]|\Z)", re.sub(r"(?s)<!--.*?-->", "", t)):
+            sec = re.split(r"(?m)^#{3,6} ", sec)[0]
+            for item in re.split(r"(?m)^[ \t]*(?=\d+\.[ \t])", sec)[1:]:
+                num, body = item.split(".", 1)[0].strip(), re.split(r"\u2192|->", item, maxsplit=1)
+                if len(body) == 2 and body[1].strip() and not body[1].strip().startswith("["):
+                    out.append((f"application.md · draft answer {num}", body[1].strip(), frozenset()))
 
     return out
 
@@ -1351,11 +1410,457 @@ def check_card_rule(folder: Path, findings: list) -> None:
 # honesty gate: the exact "verdict without its blind spots" failure the scope line exists to
 # prevent.
 _RULES_SKIPPED: list[str] = []
+_RULES_NA: list[str] = []
+
+_DECK_SKIP = {"sources", "assets", "engine", "js", "css", "review", "tools", "embeds", "node_modules"}
+
+
+def _is_deck_dir(p: Path) -> bool:
+    return p.is_dir() and "deck" in p.name.lower()
+
+
+def deck_text_files(deck: Path) -> list[Path]:
+    """Slide HTML and notes Markdown of one deck folder, excluding code, captures and work logs."""
+    out = []
+    for f in sorted(deck.rglob("*")):
+        rel = f.relative_to(deck).parts
+        if (f.is_file() and f.suffix.lower() in (".md", ".html") and not (set(rel[:-1]) & _DECK_SKIP)
+                and not re.fullmatch(r"(?:.*-)?log\.md", f.name, re.I)):
+            out.append(f)
+    return out
+
+
+def prep_surfaces(folder: Path) -> list[tuple[str, str]]:
+    """(where, text) for interview-prep.md, calls/**/*.md, deck slides + notes, correspondence/**/*.md.
+
+    Call transcripts (*transcript*) stay out: they record what was said, not planned copy.
+    """
+    files: list[Path] = []
+    for name in ("interview-prep.md",):
+        if (folder / name).is_file():
+            files.append(folder / name)
+    for sub in ("calls", "correspondence"):
+        if (folder / sub).is_dir():
+            files.extend(f for f in sorted((folder / sub).rglob("*.md")) if "transcript" not in f.name.lower())
+    for d in sorted(p for p in folder.iterdir() if _is_deck_dir(p)):
+        files.extend(deck_text_files(d))
+    out = []
+    for f in files:
+        try:
+            out.append((f.relative_to(folder).as_posix(), f.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            pass
+    return out
+
+
+# Rule 16: jd-map.md
+JD_MAP_REQUIRED_FROM = "2026-12-25"
+_MAP_TYPES = {"must", "preferred", "hard-gate", "posting"}
+_MAP_FITS = {"STRONG", "ADJACENT", "GAP"}
+_KB18_ID = re.compile(r"\bKB-?18[-\s]+([CSOR]\d+)\b")
+_KB12_SEC = re.compile(r"\bKB-?12\s*§\s*(\d+[a-z]?(?:-bis)?(?:\.\d+[a-z]?)?)", re.I)
+_POSTING = re.compile(r"\bposting:\s*`?([^\s`,;)]+)")
+_KB18_SECTIONS = {"C": "Choices", "S": "Stories", "O": "Opinions", "R": "Reasons"}
+
+
+def kb18_ids(root: Path) -> set[str]:
+    """IDs defined in knowledge-base/18-in-your-own-words.md (Choices C, Stories S, Opinions O, Reasons R)."""
+    try:
+        t = (root / "knowledge-base" / "18-in-your-own-words.md").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    out: set[str] = set()
+    for m in re.finditer(r"^##\s+(Choices|Stories|Opinions|Reasons)\b.*$", t, re.M):
+        sec = t[m.end():]
+        nxt = re.search(r"^##\s", sec, re.M)
+        letter = {v: k for k, v in _KB18_SECTIONS.items()}[m.group(1)]
+        out |= {i for i in re.findall(r"^\|\s*([CSOR]\d+)\s*\|", sec[: nxt.start() if nxt else len(sec)], re.M)
+                if i.startswith(letter)}
+    return out
+
+
+def kb12_sections(root: Path) -> set[str]:
+    """Section numbers headed in knowledge-base/12-application-answers.md."""
+    try:
+        t = (root / "knowledge-base" / "12-application-answers.md").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {m.lower() for m in re.findall(r"^#{2,3}\s+(\d+[a-z]?(?:-bis)?(?:\.\d+[a-z]?)?)\.?\s", t, re.M)}
+
+
+def _words_only(s: str) -> str:
+    """Letters and digits only, one space apart: markdown, HTML and punctuation never decide a match."""
+    s = norm(html.unescape(re.sub(r"<[^>]+>", " ", s)))
+    return " ".join(re.findall(r"[^\W_]+", s))
+
+
+def _posting_side(p: str) -> bool:
+    """True for paths describing the employer (stored posting, JD copy, company research)."""
+    return bool(re.search(r"(^|/)(sources/|jd-(?!map\.md)[^/]*\.md$|company-research\.md$)", p))
+
+
+def facts_ids(root: Path) -> set[str]:
+    """IDs defined in knowledge-base/00-facts.md (`**F-...**` entries and table first cells)."""
+    try:
+        t = (root / "knowledge-base" / "00-facts.md").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return set(re.findall(r"\*\*(F-[A-Z0-9][A-Z0-9-]*)\*\*", t)) | set(
+        re.findall(r"^\|\s*(F-[A-Z0-9][A-Z0-9-]*)\s*\|", t, re.M)
+    )
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def check_jd_map(folder: Path, findings: list, root: Path | None = None) -> None:
+    root = root or Path(__file__).resolve().parents[1]
+    try:
+        import forward_only
+        if forward_only.exempt(folder, "jd-map"):
+            _HISTORY_SKIPPED.append("R16 jd map: NOT RUN, this dossier was started before that rule")
+            return
+    except Exception:
+        pass
+    jm = folder / "jd-map.md"
+    if not jm.is_file():
+        from datetime import datetime
+        for pdf in sorted((folder / "resume").glob("*.pdf")) if (folder / "resume").is_dir() else []:
+            built = datetime.fromtimestamp(pdf.stat().st_mtime).strftime("%Y-%m-%d")
+            if built >= JD_MAP_REQUIRED_FROM:
+                findings.append(Finding(
+                    "R16", "jd-map.md",
+                    f"resume/{pdf.name} was rendered {built} and this dossier has no jd-map.md. "
+                    "Map the JD first (/wave stage 4b).",
+                ))
+                break
+        return
+    lines = jm.read_text(encoding="utf-8").split("\n")
+    head_i = next((i for i, l in enumerate(lines) if l.lstrip().startswith("|")
+                   and all(k in l.lower() for k in ("requirement", "type", "evidence", "fit"))), None)
+    if head_i is None:
+        findings.append(Finding(
+            "R16", "jd-map.md",
+            "no requirements table (a | # | Requirement | Type | Evidence | Fit | ... header), "
+            "so nothing maps the JD to real work.",
+        ))
+        return
+    cols = [re.sub(r"[*_`]", "", c).strip().lower() for c in _cells(lines[head_i])]
+    ix = {k: next((n for n, c in enumerate(cols) if c.startswith(k)), None)
+          for k in ("#", "requirement", "type", "evidence", "fit")}
+    absent = [k for k in ("requirement", "type", "evidence", "fit") if ix[k] is None]
+    if absent:
+        findings.append(Finding("R16", "jd-map.md", f"the requirements table has no column that starts with "
+                                f"{', '.join(absent)}: copy the header from /wave step 4b."))
+        return
+    known = facts_ids(root)
+    k18 = kb18_ids(root)
+    k12 = kb12_sections(root)
+    saved = stored_posting(folder)
+    app = folder / "application.md"
+    said = _words_only("\n".join(p.read_text(encoding="utf-8", errors="replace") for p in saved + [app] if p.is_file()))
+    if not saved:
+        findings.append(Finding("R16", "jd-map.md", "the posting it maps is not saved in this dossier (no jd-<slug>.md, "
+                                "no posting under sources/), so no row can be checked. Save it first (/wave stage 3)."))
+    gaps: list[tuple[str, str]] = []
+    rows = 0
+    for l in lines[head_i + 2:]:
+        if not l.lstrip().startswith("|"):
+            break
+        c = _cells(l)
+        if len(c) < len(cols):
+            c += [""] * (len(cols) - len(c))
+        rid = c[ix["#"]] if ix["#"] is not None else str(rows + 1)
+        rows += 1
+        typ = re.sub(r"[*_`]", "", c[ix["type"]]).strip().lower()
+        fit = re.sub(r"[*_`]", "", c[ix["fit"]]).strip().upper()
+        where = f"jd-map.md · {rid}"
+        if typ not in _MAP_TYPES:
+            findings.append(Finding("R16", where, f"Type is '{typ}', not one of must / preferred / hard-gate / posting."))
+        if typ == "posting":
+            if fit not in {"N/A", "-", "\u2014", ""}:
+                findings.append(Finding(
+                    "R16", where,
+                    f"a posting row (a fact about the employer) has Fit '{fit}'; write n/a.",
+                ))
+        elif fit not in _MAP_FITS:
+            findings.append(Finding("R16", where, f"Fit is '{fit}', not one of STRONG / ADJACENT / GAP."))
+        req_text = c[ix["requirement"]] if ix["requirement"] is not None else ""
+        for quote in re.findall(r'["\u201c]([^"\u201d]+)["\u201d]', html.unescape(req_text)) if saved else ():
+            for part in re.split(r"\.\.\.|\u2026|\[[^\]]*\]", quote):
+                w = _words_only(part)
+                if len(w.split()) >= 3 and f" {w} " not in f" {said} ":
+                    findings.append(Finding("R16", where, "the requirement is quoted, but these words are not in the "
+                                            "saved posting or its form questions. Copy the posting's own line.", part.strip()[:160]))
+        if fit == "GAP" and typ != "posting":
+            gaps.append((rid, req_text))
+            continue
+        ev = c[ix["evidence"]]
+
+        def exists(p: str) -> bool:
+            p = re.sub(r":\d.*$", "", p)
+            return (root / p).exists() or (folder / p).exists()
+
+        ids = re.findall(r"\bF-(?:[A-Z0-9][A-Z0-9-]*)?[A-Z0-9]\b", ev)
+        bad = [i for i in ids if i not in known]
+        k18_cited = _KB18_ID.findall(ev)
+        if "18-in-your-own-words" in ev:
+            k18_cited += re.findall(r"\b([CSOR]\d+)\b", ev)
+        bad += [f"KB18-{i}" for i in k18_cited if i not in k18]
+        k12_cited = _KB12_SEC.findall(ev)
+        bad += [f"KB-12 §{i}" for i in k12_cited if i.lower() not in k12]
+        posting = [p.rstrip(".,;:)") for p in _POSTING.findall(ev)]
+        bad += [f"posting: {p} (no such file)" for p in posting if not exists(p)]
+        rest = _POSTING.sub(" ", ev)
+        paths = [p.rstrip(".,;:)") for p in re.findall(r"[\w.@~-]*/[\w./@~ -]*?\.\w+|[\w.@~-]+/[\w.@~/-]+", rest)]
+        user_path = any(exists(p) and not _posting_side(p) for p in paths if p)
+        them_path = any(exists(p) for p in posting) or any(exists(p) and _posting_side(p) for p in paths if p)
+        about_user = bool(set(ids) & known) or any(i in k18 for i in k18_cited) or user_path
+        if bad:
+            findings.append(Finding(
+                "R16", where,
+                f"cites source(s) that do not resolve: {', '.join(bad)}. Use only recorded IDs and existing paths.",
+                ev[:160],
+            ))
+        if typ == "posting":
+            if not them_path:
+                findings.append(Finding(
+                    "R16", where,
+                    "a posting row cites no stored posting (`posting: sources/<file>` that exists).",
+                    ev[:160],
+                ))
+        elif typ == "hard-gate":
+            if not (about_user or them_path or any(i.lower() in k12 for i in k12_cited)):
+                findings.append(Finding(
+                    "R16", where,
+                    "a hard-gate row names no real source: an F- ID, `KB-12 §N` or `posting: sources/<file>`.",
+                    ev[:160],
+                ))
+        elif not about_user:
+            kind = (" It cites only the posting or a form answer, which is about them or the form, not your work."
+                    if (them_path or k12_cited) else "")
+            findings.append(Finding(
+                "R16", where,
+                f"Fit {fit} but the Evidence cell names no real source about your work (an F- ID in 00-facts.md, "
+                f"a KB18- item, or a repo path that exists). With none it is a GAP.{kind}",
+                ev[:160],
+            ))
+    if not rows:
+        findings.append(Finding("R16", "jd-map.md", "the requirements table has no rows."))
+    if gaps:
+        txt = "\n".join(lines)
+        m = re.search(r"^##\s+Gap closers\b.*$", txt, re.M | re.I)
+        closer_rows = []
+        if m:
+            sec = txt[m.end():]
+            nxt = re.search(r"^##\s", sec, re.M)
+            closer_rows = [_cells(l) for l in sec[: nxt.start() if nxt else len(sec)].split("\n")
+                           if l.lstrip().startswith("|") and not re.match(r"^\|[\s:|-]+\|?$", l.strip())]
+        for rid, req in gaps:
+            if not m:
+                findings.append(Finding(
+                    "R16", f"jd-map.md · {rid}",
+                    "GAP row with no `## Gap closers` section. You decide how a gap closes; it never becomes a claim.",
+                ))
+            elif not any(r and (r[0].strip("* ") == rid or (req and req.strip('"“” ')[:30] in r[0])) for r in closer_rows):
+                findings.append(Finding(
+                    "R16", f"jd-map.md · {rid}",
+                    "GAP row with no row of its own under `## Gap closers`.",
+                ))
+            elif all(not any(c.strip() for c in r[1:]) for r in closer_rows if r and r[0].strip("* ") == rid):
+                findings.append(Finding(
+                    "R16", f"jd-map.md · {rid}",
+                    "its row under `## Gap closers` is still empty. Say what is missing and the smallest real work that closes it.",
+                ))
+
+
+# Deck mode (R13-R15)
+DECK_ROUND_CAPS = {"first-call": 4}
+_ROUND_ALIASES = {"intro": "first-call", "intro-call": "first-call", "first-meeting": "first-call",
+                  "first-round": "first-call", "screen": "first-call", "first call": "first-call"}
+_RASTER = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
+_SLIDE_RE = re.compile(r"<section\b([^>]*\bclass\s*=\s*[\"'][^\"']*\bslide\b[^\"']*[\"'][^>]*)>(.*?)</section>",
+                       re.I | re.S)
+_DATE_RE = re.compile(r"\b(?:19|20)\d\d(?:-\d\d(?:-\d\d)?)?\b|\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|"
+                      r"Oct|Nov|Dec)[a-z]*\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b",
+                      re.I)
+_GENERAL_RE = re.compile(r"\b(?:most|majority|nobody|no one|everyone|everybody|always|percent|half of|"
+                         r"all of (?:them|our|the)|every (?:operator|customer|user|team|company|patient|student|shift))\b", re.I)
+
+
+def _attr(attrs: str, name: str) -> str | None:
+    m = re.search(rf"\b{name}\s*=\s*[\"']([^\"']*)[\"']", attrs, re.I)
+    return m.group(1).strip() if m else None
+
+
+def _visible(html_frag: str) -> str:
+    t = re.sub(r"<(script|style)\b.*?</\1>", " ", html_frag, flags=re.I | re.S)
+    t = re.sub(r"<[^>]+>", " ", t)
+    import html as _h
+    return re.sub(r"\s+", " ", _h.unescape(t)).strip()
+
+
+def deck_declared(deck: Path, html: str, key: str) -> str | None:
+    """`deck-round` / `deck-minutes`: the HTML meta or data attribute, else the deck notes."""
+    v = (re.search(rf"<meta\s+name\s*=\s*[\"']{key}[\"']\s+content\s*=\s*[\"']([^\"']+)", html, re.I)
+         or re.search(rf"\bdata-{key.split('-', 1)[1]}\s*=\s*[\"']([^\"']+)", html, re.I))
+    if v:
+        return v.group(1).strip().lower()
+    for f in deck_text_files(deck):
+        if f.suffix.lower() == ".md":
+            m = re.search(rf"^\W{{0,4}}{key}\W{{0,4}}:\W{{0,2}}\s*([^\n*]+)",
+                          f.read_text(encoding="utf-8", errors="replace"), re.I | re.M)
+            if m:
+                return m.group(1).strip().lower()
+    return None
+
+
+def asset_registry(root: Path) -> tuple[set[Path], dict[str, Path]]:
+    """Registered real-screen assets: images under projects/*/assets/ named in a SOURCES.md beside them."""
+    import hashlib
+    paths: set[Path] = set()
+    hashes: dict[str, Path] = {}
+    for src in root.glob("projects/*/assets/**/SOURCES.md"):
+        listed = src.read_text(encoding="utf-8", errors="replace")
+        for img in src.parent.iterdir():
+            if img.suffix.lower() in _RASTER and img.name in listed:
+                paths.add(img.resolve())
+                hashes[hashlib.sha256(img.read_bytes()).hexdigest()] = img
+    return paths, hashes
+
+
+def _image_refs(text: str) -> list[str]:
+    text = re.sub(r"""<link\b[^>]*\brel\s*=\s*["'][^"']*icon[^"']*["'][^>]*>""", "", text, flags=re.I)
+    refs = re.findall(r"""\b(?:src|poster|href)\s*=\s*["']([^"']+)["']""", text, re.I)
+    for ss in re.findall(r"""\bsrcset\s*=\s*["']([^"']+)["']""", text, re.I):
+        refs += [p.strip().split()[0] for p in ss.split(",") if p.strip()]
+    refs += re.findall(r"""url\(\s*["']?([^"')]+)["']?\s*\)""", text, re.I)
+    refs += re.findall(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)", text)
+    out = []
+    for r in refs:
+        r = r.split("?")[0].split("#")[0]
+        if r.lower().endswith(_RASTER) and not r.startswith("data:"):
+            out.append(r)
+    return out
+
+
+def check_deck(deck: Path, root: Path | None = None) -> list[Finding]:
+    """R13 source slot, R14 slide cap and time box, R15 real screens, R9 retired claims."""
+    import hashlib
+    root = root or Path(__file__).resolve().parents[1]
+    findings: list[Finding] = []
+    files = deck_text_files(deck)
+    htmls = [f for f in files if f.suffix.lower() == ".html"]
+    notes = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in files if f.suffix.lower() == ".md")
+    blocks = re.split(r"^(#{1,6}\s.*)$", notes, flags=re.M)
+    note_src = [(blocks[i].lower(), blocks[i + 1]) for i in range(1, len(blocks) - 1, 2)]
+
+    def notes_source(keys: list[str]) -> bool:
+        for head, body in note_src:
+            if any(k and re.search(rf"(?<![\w-]){re.escape(k.lower())}(?![\w-])", head) for k in keys):
+                if re.search(r"^\W{0,4}sources?\W{0,4}:\s*\S", body, re.I | re.M):
+                    return True
+        return False
+
+    slide_files = []
+    for f in htmls:
+        html = f.read_text(encoding="utf-8", errors="replace")
+        slides = _SLIDE_RE.findall(html)
+        if not slides:
+            continue
+        slide_files.append(f)
+        rel = f.relative_to(deck).as_posix()
+        rnd = deck_declared(deck, html, "deck-round")
+        rnd = _ROUND_ALIASES.get(rnd, rnd) if rnd else None
+        if not rnd:
+            findings.append(Finding(
+                "R14", rel, f"{len(slides)} slides and no round declared, so nothing can say whether it fits. "
+                'Add <meta name="deck-round" content="first-call|panel|work-review|...">.',
+            ))
+        elif rnd in DECK_ROUND_CAPS and len(slides) > DECK_ROUND_CAPS[rnd]:
+            findings.append(Finding(
+                "R14", rel, f"{len(slides)} slides for a '{rnd}' round; cap is {DECK_ROUND_CAPS[rnd]}.",
+            ))
+        mins = deck_declared(deck, html, "deck-minutes")
+        budgets = [int(b) for b in re.findall(r"\bdata-budget-sec\s*=\s*[\"'](\d+)", html)]
+        if mins and budgets and re.match(r"\d+", mins):
+            limit = int(re.match(r"\d+", mins).group()) * 60
+            if sum(budgets) > limit:
+                findings.append(Finding(
+                    "R14", rel, f"the slides' data-budget-sec add up to {sum(budgets)} s, over the declared "
+                    f"{mins} minutes ({limit} s).",
+                ))
+        for n, (attrs, body) in enumerate(slides, 1):
+            sid = _attr(attrs, "id") or ""
+            label = _attr(attrs, "aria-label") or ""
+            cls = _attr(attrs, "class") or ""
+            if (_attr(attrs, "data-claims") or "").lower() == "none" or re.search(r"\b(?:cover|title)\b", cls):
+                continue
+            text = _visible(body)
+            claim = bool(_GENERAL_RE.search(text)) or bool(re.search(r"\d", _DATE_RE.sub(" ", text)))
+            if not claim:
+                continue
+            slot = (_attr(attrs, "data-source") or re.search(r"\bdata-source\s*=\s*[\"']\s*[^\"'\s]", body)
+                    or re.search(r"\bclass\s*=\s*[\"'][^\"']*\b(?:slide-)?source\b", body, re.I)
+                    or notes_source([sid, label]))
+            if not slot:
+                findings.append(Finding(
+                    "R13", f"{rel} · slide {n}{' #' + sid if sid else ''}",
+                    "states a figure or a generalization with no source slot. Add "
+                    'data-source="<fact id or stored source>" or a `source:` line under this slide in the notes.',
+                    text[:160],
+                ))
+    if not slide_files:
+        findings.append(Finding(
+            "R14", deck.as_posix(),
+            'no slide HTML found (no <section class="slide">), so R13 and R14 read nothing.',
+        ))
+    reg_paths, reg_hashes = asset_registry(root)
+    seen: set[Path] = set()
+    for f in files + [c for c in sorted(deck.rglob("*.css"))
+                      if not (set(c.relative_to(deck).parts[:-1]) & {"engine", "node_modules"})]:
+        for ref in _image_refs(f.read_text(encoding="utf-8", errors="replace")):
+            rel = f.relative_to(deck).as_posix()
+            if re.match(r"^[a-z]+://", ref, re.I):
+                findings.append(Finding("R15", rel, "a remote image is not a registered real-screen asset.", ref))
+                continue
+            img = (f.parent / ref).resolve()
+            if img in seen:
+                continue
+            seen.add(img)
+            if not img.is_file():
+                findings.append(Finding("R15", rel, "the image this deck shows is not on disk.", ref))
+            elif img not in reg_paths and hashlib.sha256(img.read_bytes()).hexdigest() not in reg_hashes:
+                findings.append(Finding(
+                    "R15", rel,
+                    "not a registered real-screen asset: no image under projects/*/assets/ listed in a "
+                    "SOURCES.md has these bytes. Register it with its source first.",
+                    ref,
+                ))
+    try:
+        import canon as _canon
+        for f in files:
+            body = re.sub(r"<!--\s*canon:allow\b.*?-->", " ",
+                          f.read_text(encoding="utf-8", errors="replace"), flags=re.I | re.S)
+            for cf in _canon.scan_text(f"{deck.name}/{f.relative_to(deck).as_posix()}", body):
+                findings.append(Finding(
+                    "R9", f.relative_to(deck).as_posix(),
+                    f"Retired claim [{cf.rule_id}]. {cf.why} Instead: {cf.instead}",
+                    cf.text.strip()[:180],
+                ))
+    except Exception as e:
+        findings.append(Finding(
+            "R9", deck.as_posix(),
+            f"could not load canon.py's registry ({e}); the deck was NOT checked for retired claims.",
+        ))
+    return findings
 
 
 def check_dossier(folder: Path) -> list[Finding]:
-    global _RULES_SKIPPED
+    global _RULES_SKIPPED, _RULES_NA
     _RULES_SKIPPED = []
+    _RULES_NA = []
     _SUPPRESSED.clear()
     _HISTORY_SKIPPED.clear()
     findings: list[Finding] = []
@@ -1371,22 +1876,21 @@ def check_dossier(folder: Path) -> list[Finding]:
             "Nothing ships until it is restored. It maps each published portfolio route "
             "to what the artifact actually shows."))
 
-    ref = folder / "referrals.md"
-    if not ref.exists():
-        findings.append(Finding("R0", str(folder), "referrals.md is missing. Every application needs one."))
-        # Everything below reads referrals.md. Record that they did NOT run, so the banner cannot
-        # claim they did.
-        _RULES_SKIPPED = ["R1", "R2", "R4", "R5", "R6", "R7"]
-        globals()["_RULES_SKIPPED"] = _RULES_SKIPPED
-        return findings
-
     if not sources:
         findings.append(Finding("R0", "sources/", "No stored sources. Any quotation in a message is unverifiable by construction."))
 
-    text = ref.read_text(encoding="utf-8")
-    sections = extract_referral_sections(text)
-    if not sections:
-        findings.append(Finding("R0", "referrals.md", "Could not locate the '## The messages' section."))
+    # Outreach is built on demand by /outreach, so a dossier with no referrals.md is normal.
+    # The message-only rules (R1, R2, R4, R7) are recorded as not applicable; every other rule
+    # (R3/R5/R6/R8/R9/R10/R11/R12/R16) still runs on the cover, answers and resume.
+    ref = folder / "referrals.md"
+    sections = []
+    if not ref.exists():
+        globals()["_RULES_NA"] = ["R1", "R2", "R4", "R7"]
+    else:
+        text = ref.read_text(encoding="utf-8")
+        sections = extract_referral_sections(text)
+        if not sections:
+            findings.append(Finding("R0", "referrals.md", "Could not locate the '## The messages' section."))
 
     for person, section in sections:
         has_operator_mark = OPERATOR_MARK in section
@@ -1538,7 +2042,7 @@ def check_dossier(folder: Path) -> list[Finding]:
     # pipeline/tracker.html, which only your real outcomes update, and it is NAMED in the
     # NOT-checked line, never silent. A live dossier never reaches it.
     _dead_voice = _dossier_status_if_dead(folder)
-    if _dead_voice:
+    if _dead_voice and ref.exists():
         _HISTORY_SKIPPED.append(
             f"the voice register (R5) on {folder.name}/referrals.md: that dossier is "
             f"'{_dead_voice}' per pipeline/tracker.html, so its messages are a read-only record of "
@@ -1589,7 +2093,7 @@ def check_dossier(folder: Path) -> list[Finding]:
                 try:
                     import voice_check as _vc
                     for cat, frag, _why in _vc.check(block):
-                        if cat == getattr(_vc, "DASH_CAT", "em/en-dash"):
+                        if cat == getattr(_vc, "DASH_CAT", "em-dash"):
                             continue
                         findings.append(Finding("R5", where, f"[{cat}] '{frag[:70]}': fix the fact "
                                                              f"or cut the line (17-writing.md)."))
@@ -1619,8 +2123,8 @@ def check_dossier(folder: Path) -> list[Finding]:
                 "R9", "resume/",
                 "this dossier holds a résumé PDF but has NO resume.html source, so the retired-claim "
                 "and link-claim rules could not read it. Add the source (copy resume/resume.html and "
-                "apply the tailoring delta): a résumé nothing can read is a résumé nothing is "
-                "guarding."))
+                "apply the changed lines recorded in resume/tailoring.md): a résumé nothing can read is a "
+                "résumé nothing is guarding."))
 
     if rhtml.exists():
         rt = rhtml.read_text(encoding="utf-8")
@@ -1662,9 +2166,17 @@ def check_dossier(folder: Path) -> list[Finding]:
         # claim next to the wrong link is most likely to ship, because a résumé bullet
         # is dense and rarely re-read line by line once it is set.
         lre = get_link_re()
-        for li in re.findall(r"<li\b[^>]*>(.*?)</li>", rt, flags=re.S | re.I):
+        _r10_dead = _dossier_status_if_dead(folder)
+        if _r10_dead:
+            if lre and any(lre.search(norm(li)) for li in
+                           re.findall(r"<li\b[^>]*>(.*?)</li>", rt, flags=re.S | re.I)):
+                _HISTORY_SKIPPED.append(
+                    f"R10 link-claims on {folder.name}/resume/resume.html: that dossier is "
+                    f"'{_r10_dead}' per pipeline/tracker.html, so its résumé is a read-only record")
+        for li in ([] if _r10_dead else
+                   re.findall(r"<li\b[^>]*>(.*?)</li>", rt, flags=re.S | re.I)):
             entry = re.sub(r"<[^>]+>", " ", li) + " " + " ".join(re.findall(r'href="([^"]+)"', li))
-            if lre and lre.search(entry):
+            if lre and lre.search(norm(entry)):
                 check_link_claims("resume/resume.html · a linked entry", entry,
                                   findings, entry_scope=True)
 
@@ -1696,11 +2208,7 @@ def check_dossier(folder: Path) -> list[Finding]:
                 targets.append(("application.md", app_md.read_text(encoding="utf-8")))
             except OSError:
                 pass
-        for corr in sorted((folder / "correspondence").glob("*.md")):
-            try:
-                targets.append((f"correspondence/{corr.name}", corr.read_text(encoding="utf-8")))
-            except OSError:
-                pass
+        targets.extend(prep_surfaces(folder))
         # referrals.md's SENDABLE MESSAGE BLOCKS: the connection notes and DMs a real
         # person actually receives. R3 already catches a LITERAL retired string here;
         # canon adds the whole SEMANTIC family a reworded phrase can slip past R3's
@@ -1772,6 +2280,9 @@ def check_dossier(folder: Path) -> list[Finding]:
 
     # R11: the card rule, reconciled against the artifacts rather than trusted as prose.
     check_card_rule(folder, findings)
+
+    # R16: the JD map shape and cited-source resolution.
+    check_jd_map(folder, findings)
 
     return findings
 
@@ -1887,7 +2398,7 @@ SELFTEST_CASES = [
 # fail-closed R0 case, and the R9b hardening cases (unreadable PDF, an embedded
 # canon:allow that cannot silence its own gate, application.md/correspondence/referrals.md
 # entering the outbound scan, and the correction-banner negative that keeps it honest).
-MIN_SELFTEST_CASES = 57
+MIN_SELFTEST_CASES = 78
 
 
 def implemented_rules() -> set[str]:
@@ -2271,19 +2782,30 @@ def _selftest_body() -> int:
         h.expect("R9", "a retired-from-resume employer in resume.html",
                  check_dossier(tmp), "The resume is outside the gate again.")
 
-    # R0: STRUCTURAL. Delete referrals.md: every application needs one, and every rule
-    # underneath it reads that file, so the run must also RECORD that they never ran
-    # (that is what keeps the `checked:` banner from claiming coverage it does not
-    # have: the gate lying about itself).
+    # Outreach is on demand, so a dossier with no referrals.md is normal: R0 stays quiet,
+    # R1/R2/R4/R7 are recorded as not applicable, and cover/answer/resume rules still run.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "dossier"
+        shutil.copytree(real, tmp)
+        shutil.rmtree(tmp / "sources", ignore_errors=True)
+        for jd in tmp.glob("jd-*.md"):
+            jd.unlink()
+        h.expect("R0", "a dossier with no stored sources at all (no sources/, no jd-*.md)", check_dossier(tmp))
+
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td) / "dossier"
         shutil.copytree(real, tmp)
         (tmp / "referrals.md").unlink(missing_ok=True)
-        h.expect("R0", "a dossier with no referrals.md at all",
-                 check_dossier(tmp))
-        h.assert_true("[R0] the rules that could not run are RECORDED, not claimed as checked",
-                      set(_RULES_SKIPPED) >= {"R1", "R2", "R7"},
-                      f"_RULES_SKIPPED was {_RULES_SKIPPED!r}; the banner would claim coverage it lacks.")
+        found = check_dossier(tmp)
+        h.refuse("R0", "a dossier with no referrals.md is not a structure failure (outreach is on demand)", found)
+        h.assert_true("[R0] the message-only rules are recorded NOT APPLICABLE, not claimed as checked",
+                      set(_RULES_NA) >= {"R1", "R2", "R4", "R7"} and not _RULES_SKIPPED,
+                      f"_RULES_NA was {_RULES_NA!r}, _RULES_SKIPPED {_RULES_SKIPPED!r}.")
+        cf = tmp / "cover-letter" / "cover-note.md"
+        cf.write_text(cf.read_text(encoding="utf-8").replace(
+            "\n---\n", "\n---\nReturns dropped 450% for the warehouse.\n", 1), encoding="utf-8")
+        h.expect("R6", "with no referrals.md, a retracted metric in the cover letter is STILL caught",
+                 check_dossier(tmp), "The missing-referrals branch is skipping the cover again.")
 
     # R7: DEFAULT DENY. A person section carrying a message but no sourced quotation
     # and no OPERATOR-VERIFY line must be refused: you only cold-message someone
@@ -2358,7 +2880,7 @@ def _selftest_body() -> int:
         j = t2.index("\n", i) + 1
         block = ("**Connection note**\n> Sam, the resume went in today. A second reader at intake is exactly how I run a desk.\n\n"
                  "**Direct message (Use InMail: NO)**\n> Sam, appreciate the accept.\n>\n"
-                 "> Intake gets a second reader on your team. That's exactly the habit I bring.\n\n")
+                 "> Intake gets a second reader on your team, which is close to how I work.\n\n")
         t2 = t2[:j] + (marker + "\n\n" if marker else "") + block + t2[j:]
         ref.write_text(t2, encoding="utf-8")
         return [f for f in check_dossier(tmp)
@@ -2590,6 +3112,8 @@ def _selftest_body() -> int:
                           "An outreach DM carrying a retired claim slipped the outbound gate that "
                           "reaches the résumé.")
 
+    _selftest_prep_and_deck(h, real)
+
     # TWO R10 NEGATIVE cases: the gate must NOT fire on the true claim+link pairs.
     # A false positive here teaches the next agent that a red R10 means "strip the
     # claim", and honest copy gets mangled to satisfy a rule that never applied.
@@ -2699,9 +3223,254 @@ def _selftest_body() -> int:
     return 0 if ok else 1
 
 
+def _selftest_prep_and_deck(h: _Harness, real: Path) -> None:
+    """Selftest cases for R10 extensions, prep surfaces (R9b), deck mode (R13-R15), and R16 JD map."""
+    import os
+    import shutil
+    import tempfile
+    from unittest.mock import patch
+
+    # R10: thousands comma split, multi-segment path/fragment, route alias, check: no-page, dead resume R10 skip
+    global MANIFEST_PATH, _MANIFEST_CACHE, _LINK_RE_CACHE, _LINK_RE_LOADED
+    saved_m = (MANIFEST_PATH, _MANIFEST_CACHE, _LINK_RE_CACHE, _LINK_RE_LOADED)
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        mf = t / "CLAIMS-MANIFEST.md"
+        mf.write_text(
+            "domain: example.com\n\n"
+            "## audit\n"
+            "route: work/audit, old/audit\n"
+            "shows: month-end close, reconciliation\n"
+            "never-claim-here: 1,250, old metric\n\n"
+            "## removed\n"
+            "route: work/removed\n"
+            "check: no-page\n\n"
+            "## resume\n"
+            "route: resume/sample.pdf\n"
+            "check: link-only\n",
+            encoding="utf-8",
+        )
+        MANIFEST_PATH, _MANIFEST_CACHE, _LINK_RE_CACHE, _LINK_RE_LOADED = mf, None, None, False
+        try:
+            loaded = load_manifest()
+            never_terms = [x[0] for x in loaded["sections"]["audit"]["never"]]
+            h.assert_true("[R10] load_manifest splits '1,250, old metric' without creating bare '1'",
+                          never_terms == ["1,250", "old metric"], f"got {never_terms!r}")
+            h.assert_true("[R10] resolve_link_path handles nested path, fragment, route alias, and PDF",
+                          resolve_link_path("work/audit/#sec", loaded["aliases"]) == "audit"
+                          and resolve_link_path("old/audit/", loaded["aliases"]) == "audit"
+                          and resolve_link_path("resume/sample.pdf", loaded["aliases"]) == "resume")
+            f_nopage: list = []
+            check_link_claims("test", "See example.com/work/removed/ for details.", f_nopage)
+            h.expect("R10", "check: no-page link is RED", f_nopage)
+            f_digit: list = []
+            check_link_claims("test", "The fall audit covered 31 storage rooms: example.com/work/audit/#sec", f_digit)
+            h.refuse("R10", "digit '1' beside a link carrying '1,250' in never-claim-here is quiet", f_digit)
+            # Dead dossier skips R10 on resume/resume.html and logs it in _HISTORY_SKIPPED
+            dead_d = t / "dead-clinic"
+            shutil.copytree(real, dead_d)
+            (dead_d / "resume" / "resume.html").write_text(
+                '<ul><li>Old metric audit at <a href="https://example.com/work/audit/">audit</a></li></ul>',
+                encoding="utf-8",
+            )
+            tracker = Path(__file__).resolve().parents[1] / "pipeline" / "tracker.html"
+            tracker.write_text('{co:"Clinic", status:"rejected", folder:"applications/dead-clinic"}\n',
+                               encoding="utf-8")
+            try:
+                found_dead = check_dossier(dead_d)
+                h.refuse("R10", "dead dossier skips R10 on resume/resume.html",
+                         [f for f in found_dead if f.where.startswith("resume/")])
+                h.assert_true("[R10] dead dossier resume skip is logged in _HISTORY_SKIPPED",
+                              any("R10 link-claims" in s for s in _HISTORY_SKIPPED))
+            finally:
+                tracker.unlink(missing_ok=True)
+        finally:
+            MANIFEST_PATH, _MANIFEST_CACHE, _LINK_RE_CACHE, _LINK_RE_LOADED = saved_m
+
+    # Prep surfaces (R9b): interview-prep, calls/, deck/notes, correspondence/ caught; transcript skipped
+    with tempfile.TemporaryDirectory() as td:
+        live = Path(td) / "live-dossier"
+        shutil.copytree(real, live)
+        for sub in ("calls", "deck", "correspondence/drafts"):
+            (live / sub).mkdir(parents=True, exist_ok=True)
+        prep_cases = [
+            ("interview-prep.md", "This tool balances the drawer by itself.\n"),
+            ("calls/prep.md", "The system balances the drawer by itself every Friday.\n"),
+            ("deck/notes.md", "## s1\nOur checkout balances the drawer by itself.\n"),
+            ("correspondence/drafts/reply.md", "It balances the drawer by itself for night staff.\n"),
+        ]
+        for rel, body in prep_cases:
+            (live / rel).write_text(body, encoding="utf-8")
+        (live / "calls" / "screen-transcript.md").write_text(
+            "speaker: balances the drawer by itself\n", encoding="utf-8")
+        found = check_dossier(live)
+        for rel, _ in prep_cases:
+            h.assert_true(f"[R9] prep surface {rel} catches retired claim",
+                          any(f.rule == "R9" and f.where == rel for f in found))
+        h.assert_true("[R9] call transcript is skipped",
+                      not any(f.where.endswith("screen-transcript.md") for f in found))
+
+    # Deck mode (R13-R15, R9)
+    def make_deck(td: Path, html: str, notes: str = "", imgs: dict | None = None) -> Path:
+        d = td / "dossier" / "deck"
+        (d / "assets").mkdir(parents=True)
+        (d / "index.html").write_text(html, encoding="utf-8")
+        if notes:
+            (d / "notes.md").write_text(notes, encoding="utf-8")
+        for name, data in (imgs or {}).items():
+            (d / "assets" / name).write_bytes(data)
+        return d
+
+    def reg_root(td: Path, data: bytes) -> Path:
+        a = td / "root" / "projects" / "clinic" / "assets"
+        a.mkdir(parents=True)
+        (a / "shot.png").write_bytes(data)
+        (a / "SOURCES.md").write_text("| shot.png | captured from clinic scheduling board |\n", encoding="utf-8")
+        return td / "root"
+
+    real_png = b"\x89PNG real-clinic-capture"
+    slide_gen = '<section class="slide" id="handoff"><p>Most nurses check the board before shift start.</p></section>'
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        h.expect("R13", "unsourced generalization on a slide fails R13",
+                 check_deck(make_deck(t / "a", f'<html><head><meta name="deck-round" content="panel"></head><body>{slide_gen}</body></html>'),
+                            reg_root(t / "a", real_png)))
+        slide_gen_src = slide_gen.replace('id="handoff"', 'id="handoff" data-source="F-NURSING-1"')
+        h.refuse("R13", "data-source attribute silences R13",
+                 check_deck(make_deck(t / "b", f'<html><head><meta name="deck-round" content="panel"></head><body>{slide_gen_src}</body></html>'),
+                            reg_root(t / "b", real_png)))
+        h.refuse("R13", "notes source: line silences R13",
+                 check_deck(make_deck(t / "c", f'<html><head><meta name="deck-round" content="panel"></head><body>{slide_gen}</body></html>',
+                                      "## handoff\n- source: unit observation log\n"),
+                            reg_root(t / "c", real_png)))
+        five = "".join(f'<section class="slide" id="s{i}"><p>Step</p></section>' for i in range(5))
+        h.expect("R14", "5 slides in first-call round fails R14 cap (4)",
+                 check_deck(make_deck(t / "d", f'<html><head><meta name="deck-round" content="first-call"></head><body>{five}</body></html>'),
+                            reg_root(t / "d", real_png)))
+        h.expect("R14", "deck without deck-round fails R14",
+                 check_deck(make_deck(t / "e", f'<html><body>{five}</body></html>'),
+                            reg_root(t / "e", real_png)))
+        h.expect("R15", "unregistered image fails R15",
+                 check_deck(make_deck(t / "f", '<html><head><meta name="deck-round" content="panel"></head><body><section class="slide" data-claims="none"><img src="assets/unreg.png"></section></body></html>',
+                                      imgs={"unreg.png": b"pixels"}),
+                            reg_root(t / "f", real_png)))
+        h.refuse("R15", "byte-identical registered image passes R15",
+                 check_deck(make_deck(t / "g", '<html><head><meta name="deck-round" content="panel"></head><body><section class="slide" data-claims="none"><img src="assets/copy.png"></section></body></html>',
+                                      imgs={"copy.png": real_png}),
+                            reg_root(t / "g", real_png)))
+        f_r9 = check_deck(make_deck(t / "h", '<html><head><meta name="deck-round" content="panel"></head><body><section class="slide" data-source="log"><p>It balances the drawer by itself.</p></section></body></html>'),
+                          reg_root(t / "h", real_png))
+        h.assert_true("[R9] retired claim on deck slide is caught",
+                      any(x.rule == "R9" and "example-retired-claim" in x.detail for x in f_r9))
+
+    # R16: JD map with a sample 00-facts.md, 18-in-your-own-words.md, 12-application-answers.md
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "repo"
+        (root / "knowledge-base").mkdir(parents=True)
+        (root / "knowledge-base" / "00-facts.md").write_text(
+            "- **F-EMP-1** Night charge nurse role.\n| F-N-CHARTS | 24 beds | unit | log | none |\n",
+            encoding="utf-8",
+        )
+        (root / "knowledge-base" / "18-in-your-own-words.md").write_text(
+            "## Choices\n| # | Setup | Choice | Not | Words | Source |\n|---|---|---|---|---|---|\n| C1 | a | b | c | d | e |\n",
+            encoding="utf-8",
+        )
+        (root / "knowledge-base" / "12-application-answers.md").write_text(
+            "## 1. Identity\n## 3. Work authorization\n",
+            encoding="utf-8",
+        )
+        hdr = ("# JD map\n\n| # | Requirement | Type | Evidence | Fit | Their word | Surface |\n"
+               "|---|---|---|---|---|---|---|\n")
+        good_map = (
+            hdr
+            + "| R1 | Run night-shift triage | must | F-EMP-1, F-N-CHARTS | STRONG | triage | resume |\n"
+            + "| R2 | Mentor junior nurses | preferred | KB18-C1 | ADJACENT | mentor | cover |\n"
+            + "| R3 | Work authorization | hard-gate | KB-12 §3 | STRONG | authorized | form |\n"
+            + "| R4 | Posting sponsors relocation | posting | posting: sources/jd.md | n/a | relocation | note |\n"
+            + "| R5 | ICU ECMO certification | preferred | none | GAP | ECMO | none |\n\n"
+            + "## Gap closers\n| Req | Missing | Work | Effort | Days | After |\n|---|---|---|---|---|---|\n"
+            + "| R5 | ECMO | course | high | 90 | certified |\n"
+        )
+
+        def run_map(text: str | None, pdf_date: str | None = None, with_source: bool = True) -> list:
+            d = Path(tempfile.mkdtemp(dir=td))
+            if with_source:
+                (d / "sources").mkdir()
+                (d / "sources" / "jd.md").write_text("url: https://example.com/job\n\n- Run night-shift triage, 3 nights a "
+                                                       "week, on a 24-bed unit\n", encoding="utf-8")
+            if text is not None:
+                (d / "jd-map.md").write_text(text, encoding="utf-8")
+            if pdf_date:
+                (d / "resume").mkdir()
+                pdf = d / "resume" / "sample-resume.pdf"
+                pdf.write_bytes(b"%PDF-1.4")
+                from datetime import datetime
+                ts = datetime.strptime(pdf_date + " 12:00", "%Y-%m-%d %H:%M").timestamp()
+                os.utime(pdf, (ts, ts))
+            out: list = []
+            import forward_only
+            with patch.object(forward_only, "built_on", lambda _d: "2026-12-25"):
+                check_jd_map(d, out, root=root)
+            return out
+
+        h.refuse("R16", "valid jd-map with F-, KB18-C1, KB-12 §3, posting source and Gap closers passes",
+                 run_map(good_map))
+        h.expect("R16", "a gap row still empty after scaffold.py --gaps", run_map(
+            good_map.replace("| R5 | ECMO | course | high | 90 | certified |", "| R5 |  |  |  |  |  |")))
+        import forward_only as _fo
+        with patch.object(_fo, "exempt", lambda _d, _g: True):
+            _HISTORY_SKIPPED.clear()
+            check_jd_map(Path(td), [], root=root)
+            h.assert_true("[R16] a dossier older than the rule is named as not run", any(s.startswith("R16 ") for s in _HISTORY_SKIPPED))
+            _HISTORY_SKIPPED.clear()
+        bold = good_map.replace("# | Requirement | Type | Evidence | Fit", "# | **Requirement** | **Type** | `Evidence` | **Fit**")
+        h.refuse("R16", "bold column names read the same as plain ones", run_map(bold))
+        quoted = good_map.replace("| R1 | Run night-shift triage |", '| R1 | "Run **night-shift** triage, 3 nights ... on a 24-bed unit" |')
+        h.refuse("R16", "a requirement quoted from the posting passes, markdown and an ellipsis aside", run_map(quoted))
+        h.expect("R16", "a quoted requirement the posting never says", run_map(quoted.replace("24-bed", "40-bed")))
+        h.expect("R16", "a map with no saved posting", run_map(good_map.replace("posting: sources/jd.md", "posting: jd-map.md"), with_source=False))
+        h.expect("R16", "a header with a required column missing is named, never a crash",
+                 run_map(good_map.replace("| Type |", "| Requirement type evidence |")))
+        ad = Path(tempfile.mkdtemp(dir=td))
+        (ad / "application.md").write_text(
+            '# A\n\n## Draft answers\n\n1. "Why us?" \u2192 First answer here.\n   Its second line.\n'
+            '2. "Notice period?" \u2192 [ask]\n3. "A story?" -> Third answer.\n\n### Sentence sources\n1. x \u2192 F-EMP-1\n',
+            encoding="utf-8")
+        got = [(w, m) for w, m, _ in sendable_blocks(ad)]
+        h.assert_true("numbered draft answers in the template's shape are read as sendable text",
+                      [m for _, m in got] == ["First answer here.\n   Its second line.", "Third answer."], f"got {got!r}")
+        h.expect("R16", "unknown F- ID fails R16", run_map(good_map.replace("F-N-CHARTS", "F-MISSING")))
+        h.expect("R16", "missing Gap closers row fails R16",
+                 run_map(good_map.replace("| R5 | ECMO |", "| R9 | ECMO |")))
+        h.expect("R16", "posting-only evidence on a must row fails R16",
+                 run_map(good_map.replace("F-EMP-1, F-N-CHARTS", "posting: sources/jd.md")))
+        h.expect("R16", "posting row with Fit != n/a fails R16",
+                 run_map(good_map.replace("posting: sources/jd.md | n/a", "posting: sources/jd.md | STRONG")))
+        h.expect("R16", "post-cutoff PDF without jd-map.md fails R16", run_map(None, pdf_date="2026-12-27"))
+        h.refuse("R16", "pre-cutoff PDF without jd-map.md passes", run_map(None, pdf_date="2026-12-20"))
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
+    if "--deck" in sys.argv:
+        i = sys.argv.index("--deck")
+        deck = Path(sys.argv[i + 1]) if len(sys.argv) > i + 1 else None
+        if not deck or not deck.is_dir():
+            print("usage: verify_claims.py --deck <deck folder>")
+            return 2
+        found = check_deck(deck)
+        print(f"verify_claims --deck: {deck}")
+        print("  checked: R13 source slot, R14 slide cap and time box, R15 real screens, R9 retired claims")
+        print("  NOT checked: videos and SVG, UI drawn in HTML/CSS, whether a sourced claim is true")
+        if not found:
+            print("PASS.")
+            return 0
+        print(f"FAIL: {len(found)} finding(s).\n")
+        for f in found:
+            print(f)
+            print()
+        return 1
     if len(sys.argv) < 2:
         print(__doc__); return 2
 
@@ -2725,14 +3494,16 @@ def main() -> int:
     # "checked" when R0 short-circuited before it is the gate lying about its own coverage:
     # the same defect the NOT-checked line exists to prevent, committed by the NOT-checked line.
     skipped = set(_RULES_SKIPPED)
+    na = set(_RULES_NA)
+    not_run = {m.group(1) for m in (re.match(r"(R\d+) .*: NOT RUN", s) for s in _HISTORY_SKIPPED) if m}
     checked = ", ".join(f"{rid} {label.strip().lower()}" for rid, label in rules
-                        if rid not in skipped)
+                        if rid not in skipped and rid not in na and rid not in not_run)
     # A dead dossier's résumé is exempted from the retired-claim registry. That exemption is
     # NAMED here rather than being silent, for the same reason the annotation suppressions
     # below are: a gate that turns part of itself off without saying so produces a PASS
     # nobody can size.
     hist = ("📕 " + " · ".join(_HISTORY_SKIPPED) + " · ") if _HISTORY_SKIPPED else ""
-    not_checked = (hist + "unlinked semantic drift (a human review pass only) · quotations "
+    not_checked = (hist + "unlinked semantic drift (one honesty review only) · quotations "
                    "inside cover-note.md vs sources (a documented R1/R2 hole) · live-site drift "
                    "(the manifest reads the in-repo deployed sources) · anything edited or "
                    "sent after this run")
@@ -2762,6 +3533,10 @@ def main() -> int:
                        f"{detail}. Every OTHER rule still ran on them, including R3/R6/R10, "
                        f"the truth alarms. Read those blocks yourself for what their "
                        f"annotation covers. · " + not_checked)
+    if na:
+        na_labels = ", ".join(f"{rid} {label.strip().lower()}" for rid, label in rules if rid in na)
+        not_checked = (f"{na_labels}: not applicable, this dossier has no referrals.md (outreach is "
+                       f"built on demand by /outreach), so there is no message to read · " + not_checked)
     if skipped:
         skipped_labels = ", ".join(f"{rid} {label.strip().lower()}" for rid, label in rules
                                    if rid in skipped)

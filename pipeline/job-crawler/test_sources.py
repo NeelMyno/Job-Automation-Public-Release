@@ -150,6 +150,108 @@ class TestSources(NoNetwork):
         self.assertEqual(on, ["himalayas", "jobicy", "remoteok", "remotive", "usajobs"])
         self.assertFalse(S.DEFAULTS["themuse"]["enabled"])
         self.assertFalse(S.DEFAULTS["weworkremotely"]["enabled"])
+        self.assertFalse(S.DEFAULTS["hn_jobs"]["enabled"])
+
+    def test_himalayas_skips_expired_pages_and_reads_pay(self):
+        now = datetime(2026, 10, 22, 12, tzinfo=timezone.utc)
+        past = int((now - timedelta(days=2)).timestamp())
+        future = int((now + timedelta(days=10)).timestamp())
+        pages = []
+
+        def stub_get(url, **k):
+            pages.append(url)
+            if "page=1" in url:
+                return {"totalCount": 2, "jobs": [
+                    {"title": "Expired Nurse", "companyName": "A", "applicationLink": "https://himalayas.app/exp",
+                     "expiryDate": past, "pubDate": past},
+                    {"title": "Registered Nurse", "companyName": "B", "applicationLink": "https://himalayas.app/live",
+                     "expiryDate": future, "pubDate": future, "minSalary": 72000, "maxSalary": 90000,
+                     "currency": "USD", "salaryPeriod": "annual"},
+                ]}
+            return {"totalCount": 2, "jobs": [
+                {"title": "Clinic Nurse", "companyName": "C", "applicationLink": "https://himalayas.app/p2",
+                 "pubDate": future}]}
+
+        got = S.fetch_himalayas({"max_pages": 3}, ["nurse"], stub_get, lambda s: None, now=now)
+        # Page 1 already had 2 items == totalCount; force page 2 by raising totalCount
+        self.assertEqual([j["title"] for j in got], ["Registered Nurse"])
+        self.assertEqual(got[0]["pay"]["ranges"][0]["min"], 72000.0)
+        def stub_paged(url, **k):
+            if "page=1" in url:
+                return {"totalCount": 3, "jobs": [
+                    {"title": "Nurse A", "companyName": "A", "applicationLink": "https://himalayas.app/1", "pubDate": future}]}
+            return {"totalCount": 3, "jobs": [
+                {"title": "Nurse B", "companyName": "B", "applicationLink": "https://himalayas.app/2", "pubDate": future}]}
+        got2 = S.fetch_himalayas({"max_pages": 2}, ["nurse"], stub_paged, lambda s: None, now=now)
+        self.assertEqual([j["title"] for j in got2], ["Nurse A", "Nurse B"])
+
+    def test_jobicy_follows_cursor_and_reads_pay(self):
+        seen = []
+
+        def stub_get(url, **k):
+            seen.append(url)
+            if "cursor=cur2" in url:
+                return {"hasMore": False, "jobs": [
+                    {"jobTitle": "Staff Accountant", "companyName": "B", "url": "https://jobicy.com/2",
+                     "salaryMin": 65000, "salaryMax": 80000, "salaryCurrency": "USD", "salaryPeriod": "yearly"}]}
+            return {"hasMore": True, "nextCursor": "cur2", "jobs": [
+                {"jobTitle": "Bookkeeper", "companyName": "A", "url": "https://jobicy.com/1"}]}
+
+        got = S.fetch_jobicy({"max_pages": 3}, ["accountant"], stub_get, lambda s: None)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([j["title"] for j in got], ["Bookkeeper", "Staff Accountant"])
+        self.assertEqual(got[1]["pay"]["ranges"][0]["min"], 65000.0)
+
+    def test_linkedin_url_dropped(self):
+        def stub_get(url, **k):
+            if "remoteok" in url:
+                return [{"position": "Welder", "company": "A", "url": "https://www.linkedin.com/jobs/1"},
+                        {"position": "Welder", "company": "B", "url": "https://remoteok.com/jobs/2"}]
+            return {"jobs": [{"title": "Welder", "company_name": "A", "url": "https://lnkd.in/abc"},
+                             {"title": "Welder", "company_name": "B", "url": "https://remotive.com/2"}]}
+        self.assertEqual([j["company"] for j in S.fetch_remoteok({}, ["welder"], stub_get, lambda s: None)], ["B"])
+        self.assertEqual([j["company"] for j in S.fetch_remotive({}, ["welder"], stub_get, lambda s: None)], ["B"])
+
+    def test_hn_jobs_passes_every_story_on_and_blocks_linkedin(self):
+        items = {
+            1: {"title": "Acme (YC S20) is hiring a Registered Nurse", "url": "https://acme.example/rn", "time": 1792000000},
+            2: {"title": "Globex is hiring a Registered Nurse", "url": "https://www.linkedin.com/jobs/2", "time": 1792000000},
+            3: {"title": "Initech is hiring a Sales Manager", "url": "https://initech.example/sales", "time": 1792000000},
+        }
+        def stub_get(url, **k):
+            if url.endswith("jobstories.json"):
+                return [1, 2, 3]
+            for iid, data in items.items():
+                if url.endswith(f"/{iid}.json"):
+                    return data
+            raise AssertionError(url)
+        got = S.fetch_hn_jobs({}, ["registered nurse"], stub_get, lambda s: None)
+        self.assertEqual([(j["company"], j["title"]) for j in got],
+                         [("Acme", "Acme (YC S20) is hiring a Registered Nurse"),
+                          ("Initech", "Initech is hiring a Sales Manager")])
+
+    def test_no_source_starts_and_no_story_is_read_past_the_deadline(self):
+        now = [0.0]
+        def stub_get(url, **k):
+            now[0] += 4
+            if now[0] > 10:
+                raise S.OutOfTime("spent")
+            return [1, 2, 3, 4] if url.endswith("jobstories.json") else {
+                "title": "Acme is hiring a Welder", "url": "https://acme.example/w", "time": 1792000000}
+        cfg = {n: {"enabled": n in ("hn_jobs", "remoteok")} for n in S.FETCHERS}
+        with tempfile.TemporaryDirectory() as td:
+            S_order, S.ORDER = S.ORDER, ["hn_jobs", "remoteok"]
+            try:
+                jobs, report = S.collect(["welder"], cfg, cache_dir=td, get=stub_get, sleep=lambda s: None,
+                                         deadline=10, clock=lambda: now[0])
+            finally:
+                S.ORDER = S_order
+            self.assertNotIn("hn_jobs", S._load_state(td))  # cut short: read again next run, not cached as whole
+        by = {r["name"]: r for r in report}
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("time limit", by["hn_jobs"]["reason"])
+        self.assertEqual(by["remoteok"]["status"], "skipped")
+        self.assertIn("time limit", by["remoteok"]["reason"])
 
     def test_switching_a_source_off_keeps_the_rest(self):
         p = Path(tempfile.mkdtemp()) / "sources.yaml"

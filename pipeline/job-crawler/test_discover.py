@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Offline tests for discover.py: NO network. Runs discover.py's own selftest (URL parsing for all
-six ATSes, the sweep, --urls, --company, --queries and the safe boards.yaml append, all against
+supported ATSes, the sweep, --urls, --company, --queries and the safe boards.yaml append, all against
 synthetic fixtures and a fake HTTP layer), plus a few extra edge cases.
 
 Run:  python3 test_discover.py
@@ -60,6 +60,15 @@ class TestDiscover(NoNetwork):
         self.assertEqual(D.probe("lever", "empty", http)["status"], "empty")
         self.assertEqual(D.probe("lever", "gone", http)["status"], "dead")
         self.assertEqual(D.probe("lever", "boom", D.FakeHttp({"api.lever.co": 500}), sleep=lambda s: None)["status"], "error")
+
+    def test_polymer_reads_every_page_before_calling_a_board_no_match(self):
+        class Paged:
+            def get_json(self, url):
+                page = int(url.rsplit("=", 1)[1])
+                return {"items": [{"title": "Forklift Driver" if page == 2 else "Baker", "display_location": "Ohio, USA"}],
+                        "meta": {"count": 2, "is_last": page == 2}}
+        res = D._probe_once("polymer", "acme", Paged(), F={"include_titles": ["forklift driver"]})
+        self.assertEqual((res["status"], res["count"], res["titles"]), ("live", 2, ["Baker", "Forklift Driver"]))
 
 
 class TestTimeBudget(NoNetwork):
@@ -189,6 +198,118 @@ class TestPlainFailures(NoNetwork):
         res = D.queries_mode(ctx, mock.Mock(company=None))
         self.assertIn("paralegal jobs tulsa", res["queries"])
         self.assertNotIn("p jobs tulsa", res["queries"])
+
+
+class TestNewAtsAndPacing(NoNetwork):
+    def test_new_ats_url_parsing_and_spoof_rejection(self):
+        self.assertEqual(D.parse_board_url("https://jobs.eu.lever.co/globex/123")[:2], ("lever", "eu/globex"))
+        self.assertEqual(D.parse_board_url("https://globex.bamboohr.com/careers/9")[:2], ("bamboohr", "globex"))
+        self.assertEqual(D.parse_board_url("https://ats.rippling.com/globex/jobs/uuid")[:2], ("rippling", "globex"))
+        self.assertEqual(D.parse_board_url("https://jobs.gem.com/globex/1")[:2], ("gem", "globex"))
+        self.assertEqual(D.parse_board_url("https://globex.recruitee.com/o/nurse")[:2], ("recruitee", "globex"))
+        self.assertEqual(D.parse_board_url("https://globex.breezy.hr/p/abc123")[:2], ("breezy", "globex"))
+        self.assertEqual(D.parse_board_url("https://globex.pinpointhq.com/postings/uuid")[:2], ("pinpoint", "globex"))
+        self.assertEqual(D.parse_board_url("https://careers.harbor.example/ca/fr/job/R12/Baker")[:2],
+                         ("phenom", "careers.harbor.example|fr_ca|ca"))
+        self.assertEqual(D.parse_board_url("https://jobs.polymer.co/globex/12")[:2], ("polymer", "globex"))
+        self.assertEqual(D.parse_board_url("https://jobs.harbor.example/careers/job/12345?domain=harbor.example")[:2],
+                         ("eightfold", "jobs.harbor.example|harbor.example"))
+        self.assertEqual(D.parse_board_url("https://hh.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/9")[:2],
+                         ("oracle", "hh.fa.oraclecloud.com|CX_1"))
+        self.assertEqual(D.parse_board_url("https://careers.harbor.example/us/en/job/P-1")[:2],
+                         ("phenom", "careers.harbor.example"))
+        self.assertIsNone(D.parse_board_url("https://evilgreenhouse.io/globex/jobs/1")[0])
+
+    def test_lever_us_to_eu_fallback_stores_eu_slug(self):
+        http = D.FakeHttp({"api.lever.co/v0/postings/euroco": 404,
+                           "api.eu.lever.co/v0/postings/euroco": [{"text": "Registered Nurse"}]})
+        r = D.probe("lever", "euroco", http, sleep=lambda s: None)
+        self.assertEqual(r["status"], "live")
+        self.assertEqual(r["slug"], "eu/euroco")
+
+    def test_search_sites_are_asked_for_every_title(self):
+        F = {"include_titles": ["accountant", "registered nurse"]}
+        def answer(names):
+            return {"data": {"count": len(names), "positions": [{"name": n, "locations": ["Tulsa, OK"]} for n in names]}}
+        http = D.FakeHttp({"query=registered": answer(["Registered Nurse"]), "query=accountant": answer([])})
+        r = D.probe("eightfold", "jobs.harbor.example|harbor.example", http, F=F, sleep=lambda s: None)
+        self.assertEqual((r["status"], r["titles"]), ("live", ["Registered Nurse"]))
+        http = D.FakeHttp({"query=registered": answer([]), "query=accountant": answer([]), "query=&": answer(["Welder"])})
+        r = D.probe("eightfold", "jobs.harbor.example|harbor.example", http, F=F, sleep=lambda s: None)
+        self.assertEqual((r["status"], r["titles"]), ("live", ["Welder"]))
+
+    def test_a_board_is_judged_by_the_same_title_rule_as_the_crawl(self):
+        F = {"include_titles": ["registered nurse", "architect"], "include_title_regex": [r"^Staff Nurse\b"],
+             "generic_titles": ["architect"], "generic_title_blockers": ["landscape"]}
+        self.assertEqual(D.matching_titles(["Staff Nurse", "Landscape Architect", "Architect", "Cook"], F),
+                         ["Staff Nurse", "Architect"])
+        self.assertNotEqual(D.titles_key(F), D.titles_key(dict(F, include_title_regex=[])))
+
+    def test_bamboohr_302_reports_dead(self):
+        http = D.FakeHttp({"bamboohr.com/careers/list": 302})
+        r = D.probe("bamboohr", "missingco", http, sleep=lambda s: None)
+        self.assertEqual(r["status"], "dead")
+        self.assertEqual(r["error"], "HTTP 302")
+
+    def test_family_workers_caps_workable_at_2(self):
+        import threading, time
+        self.assertEqual(D.FAMILY_WORKERS["workable"], 2)
+        lock = threading.Lock()
+        active, peak = [0], [0]
+
+        def slow_probe(ats, slug):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            return {"ats": ats, "slug": slug, "status": "empty", "count": 0, "titles": [], "jobs": [], "name": None, "error": None}
+
+        ctx = D.Ctx(cache=Path(tempfile.mkdtemp()), sleep=lambda s: None, F={"include_titles": ["x"]})
+        with redirect_stderr(io.StringIO()):
+            list(D.run_pool(ctx, [("workable", f"co{i}") for i in range(6)], 6, "t", probe_fn=slow_probe))
+        self.assertLessEqual(peak[0], 2)
+
+    def test_transient_retry_pass_recovers_on_second_try(self):
+        seen = {}
+
+        def flaky_probe(ats, slug):
+            seen[slug] = seen.get(slug, 0) + 1
+            if seen[slug] == 1:
+                return {"ats": ats, "slug": slug, "status": "error", "count": 0, "titles": [], "jobs": [], "name": None, "error": "HTTP 503"}
+            return {"ats": ats, "slug": slug, "status": "live", "count": 1, "titles": ["Welder"],
+                    "jobs": [{"title": "Welder", "location": "Remote", "remote": True}], "name": "Acme", "error": None}
+
+        ctx = D.Ctx(cache=Path(tempfile.mkdtemp()), sleep=lambda s: None, F={"include_titles": ["welder"]})
+        with redirect_stderr(io.StringIO()):
+            got = list(D.run_pool(ctx, [("lever", "flaky")], 2, "t", probe_fn=flaky_probe))
+        self.assertEqual([g["status"] for g in got], ["live"])
+        self.assertEqual(seen["flaky"], 2)
+
+    def test_unchecked_result_stays_due_next_run(self):
+        tmp = Path(tempfile.mkdtemp())
+        b = tmp / "boards.yaml"
+        b.write_text(D.FIXTURE_BOARDS)
+        routes = D._fixture_routes()
+        routes["api.lever.co/v0/postings/northwind"] = [{"text": "Data Analyst"}]
+        clock = D.FakeClock()
+        ctx = D.Ctx(boards=b, cache=tmp / "cache", http=D.FakeHttp(routes, clock, 1.0),
+                    sleep=lambda s: None, F={"include_titles": ["data analyst"]}, clock=clock)
+        with mock.patch.object(D, "run_pool", return_value=iter([
+            {"ats": "lever", "slug": "northwind", "status": "skipped", "count": 0, "titles": [], "jobs": [], "name": None, "error": "time budget spent"}
+        ])), redirect_stderr(io.StringIO()):
+            res = D.sweep(ctx, D.argparse.Namespace(limit=10, workers=1, ats="lever", dry_run=False,
+                                                    refresh_index=False, crawl_id=None, company=None, max_minutes=0))
+        saved = D._jload(tmp / "cache" / "sweep-checked.json", {})
+        self.assertEqual(saved["boards"]["lever:northwind"]["result"], D.UNCHECKED)
+        self.assertEqual(res["results"]["skipped"], 1)
+        # Next run sees it as due and checks it
+        with redirect_stderr(io.StringIO()):
+            res2 = D.sweep(ctx, D.argparse.Namespace(limit=10, workers=1, ats="lever", dry_run=False,
+                                                     refresh_index=False, crawl_id=None, company=None, max_minutes=0))
+        self.assertEqual(res2["checked"], 1)
+        self.assertTrue(any(r["slug"] == "northwind" for r in res2["added"]))
 
 
 if __name__ == "__main__":

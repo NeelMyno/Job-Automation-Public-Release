@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
 """voice_check.py: the hard-fact and banned-phrase check on copy written as you.
 
-How your writing SOUNDS is owned by knowledge-base/17-writing.md, and the real voice gate is the
-read-aloud plus the fresh-reviewer pass that file describes ("How a piece of writing gets made").
-This script is NOT a voice gate. Every writing-style detector it used to carry (hype, false modesty,
-story shapes, the "too-neat mirror" family and its blanket ban on "already" / "exactly", rule of
-three, antithesis, intensifiers and the rest) was retired: rounds of style detectors taught writers
-to write to the checker, and the output passed while still reading like a machine. Passing this
-says nothing about whether the voice is right.
+How your writing SOUNDS is owned by knowledge-base/17-writing.md. The writer writes once, and no
+judge or style gate runs. This script is NOT a voice gate. Every writing-style detector it used to
+carry (hype, false modesty, story shapes, the "too-neat mirror" family and its blanket ban on
+"already" / "exactly", rule of three, antithesis, intensifiers and the rest) was retired: rounds of
+style detectors taught writers to write to the checker, and the output passed while still reading
+like a machine. Passing this says nothing about whether the voice is right.
 
 What it still checks, and only this:
-  - Dashes: em-dash, en-dash, spaced double-dash in outbound prose (17-writing.md, punctuation).
+  - Em-dash (U+2014) in outbound prose (17-writing.md, punctuation). En-dashes and hyphens pass,
+    so date ranges keep working.
   - Over-confidence: a short built-in list of phrases that claim you have it all figured out
-    ("perfect fit", "I know exactly how").
+    ("perfect fit", "perfect match", "close to how I work", "I know exactly how").
   - A work-authorization or sponsorship mention nobody asked about. Your own answer bank
     (knowledge-base/02-work-authorization.md, "Default: silence", and
     knowledge-base/12-application-answers.md) says to answer it only where a form or a person asks.
     Turn this family off with WORK_AUTH_MENTION_CHECK = False in scripts/config.py.
-  - A filler question: a process question or curious closer nobody needs answered ("what this
-    round covers", "so I can prepare"). If you really do want the answer, keep it and mark the text
-    `voice:allow filler`.
   - YOUR never-say list: the facts and phrases YOU list in the "Never-say list" section of
     knowledge-base/17-writing.md (a date you never put in prose, a wrong fact about your own work
     that keeps creeping back, a phrase you hate). Ships empty; nothing personal is hardcoded here.
+
+Curly apostrophes are folded to straight ones before matching. Filler questions are retired and
+left to the writer's judgment.
 
 Give it the SENDABLE text, not a whole dossier file. Usage:
   python3 scripts/voice_check.py path/to/message.txt
@@ -118,28 +118,26 @@ def selftest_in_sandbox(script: str) -> None:
         rc = 1
     sys.exit(rc)
 
-DASH_CAT = "em/en-dash"          # hooks.py treats this category as advisory; keep the name stable
+DASH_CAT = "em-dash"              # hooks.py treats this category as advisory; keep the name stable
 OVER_CAT = "over-confidence"
 AUTH_CAT = "work-authorization mention (only when asked)"
 NEVER_CAT = "never-say (your list, 17-writing.md)"
-FILLER_CAT = "filler question (17-writing.md)"   # hooks.py treats this category as advisory; keep the name stable
 
 # (category, [patterns], why + the fix). Patterns are case-insensitive.
 RULES: list[tuple[str, list[str], str]] = [
-    (DASH_CAT, ["\u2014", "\u2013", r"(?<!\w)--(?!\w)"],
-        "Em-dash, en-dash, or double-dash (17-writing.md, punctuation). Use a period or a comma. "
-        "(Feed the SENDABLE prose, not a dossier file: markdown headers and date ranges use dashes "
-        "structurally.)"),
+    (DASH_CAT, ["\u2014"],
+        "Em-dash (17-writing.md, punctuation). Use a period or a comma. "
+        "(Feed the SENDABLE prose, not a dossier file: markdown headers use dashes structurally.)"),
 
     (OVER_CAT, [
-        r"\bthat'?s exactly\b",
         r"\bexactly how I\b",
+        r"\bclose to how I work\b",
         r"\b(?:is|was) already how I\b",
         r"\bexactly (?:what|the kind of (?:thing|work|problem)) I(?:'ve| have)? "
         r"(?:do|did|done|build|built|work on|worked on)\b",
         r"\bthe (?:very |exact )?same problems? I(?:'ve| have)? "
         r"(?:solved|solve|worked on|work on|faced|face|tackled)\b",
-        r"\bperfect fit\b",
+        r"\bperfect (?:fit|match)\b",
         r"\bI know exactly how\b",
     ], "Over-confident: it sounds like you have it all figured out (17-writing.md, never "
        "over-confident). Say what you did and what about their work it made you think of, and let "
@@ -158,19 +156,9 @@ RULES: list[tuple[str, list[str], str]] = [
     ], "A work-authorization or sponsorship claim nobody asked about (knowledge-base/02, 'Default: "
        "silence'). Cut it. If the text answers that question, keep the question in the same "
        "paragraph or mark the answer `voice:allow visa`."),
-
-    (FILLER_CAT, [
-        r"\bwhat (?:this|the|that|the next) (?:round|call|interview|conversation|step|meeting|chat) "
-        r"(?:will )?(?:covers?|looks? like|involves?|entails?|is about)\b",
-        r"\bwho I(?:['\u2019]ll| will) be (?:talking|speaking|meeting|chatting) (?:with|to)\b",
-        r"\bwho I(?:['\u2019]m| am) (?:meeting|talking|speaking) with\b",
-        r"\b(?:so (?:that )?I can|I['\u2019]d like to|I would like to|to help me) prepare\b",
-        r"\bprepare (?:accordingly|properly|ahead of time)\b",
-        r"\banything (?:specific )?I should (?:prepare|know|review|bring|look at)\b",
-        r"\bI(?:['\u2019]m| am|['\u2019]d| would) (?:be )?curious (?:whether|how|if|what|to hear|about)\b",
-    ], "A filler question: it asks something you don't need answered, just to fill space (17-writing.md). "
-       "Cut it. If you really do want the answer, keep it and mark the text `voice:allow filler`."),
 ]
+# The filler-question family is retired: knowledge-base/17-writing.md leaves it to judgment,
+# and the regex flagged genuine scheduling and prep questions.
 
 # The work-authorization family is off when the copy is ANSWERING that question: the question itself
 # (with its "?") sits in the same paragraph, or the answer carries the visible marker.
@@ -272,20 +260,37 @@ def sendable_prose(text: str) -> str:
     return "\n".join(out)
 
 
+_COVER_NAMES = ("cover-note.md", "cover-letter.md", "message.md")
+
+
+def cover_body(text: str) -> str:
+    """A cover note's SENDABLE body: the text between the FIRST pair of `---` fences.
+
+    Trailing notes or unheaded mapping tables after the closing fence are internal and never sent,
+    so they are not checked. With no closing fence, fall back to sendable_prose().
+    """
+    parts = re.split(r"(?m)^[ \t]*---[ \t]*\r?$", text)
+    return parts[1].strip() if len(parts) >= 3 else sendable_prose(text)
+
+
+def _is_cover_path(path: str) -> bool:
+    p = path.replace("\\", "/")
+    return p.rsplit("/", 1)[-1] in _COVER_NAMES or "/cover-letter/" in p
+
+
 def check(text: str, never: list[tuple[str, str]] | None = None,
           auth_check: bool | None = None) -> list[tuple[str, str, str]]:
     """[(category, matched fragment, why)]. `never` defaults to your 17-writing.md list and
     `auth_check` to config.py; the selftest passes both explicitly."""
     findings: list[tuple[str, str, str]] = []
+    # Fold curly apostrophes so smart quotes never bypass straight-apostrophe rules.
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
     never = never_say() if never is None else never
     auth_on = _auth_check_on() if auth_check is None else auth_check
     allow_auth = bool(re.search(r"voice:allow\s+visa\b", text, re.I))
-    allow_filler = bool(re.search(r"voice:allow\s+filler\b", text, re.I))
     rules = list(RULES) + [(NEVER_CAT, [p], f"On your never-say list: {why}") for p, why in never]
     for cat, pats, why in rules:
         if cat == AUTH_CAT and (allow_auth or not auth_on):
-            continue
-        if cat == FILLER_CAT and allow_filler:
             continue
         seen = set()
         for p in pats:
@@ -308,10 +313,10 @@ def check(text: str, never: list[tuple[str, str]] | None = None,
 
 def render(findings: list[tuple[str, str, str]]) -> str:
     if not findings:
-        return ("voice_check: CLEAN of the hard facts and banned phrases (dashes, over-confidence, an "
-                "unasked work-authorization mention, a filler question, your never-say list).\n"
-                "  This says nothing about the voice. Read it out loud as yourself, to this one person, "
-                "and have a fresh reviewer read it against knowledge-base/17-writing.md.")
+        return ("voice_check: CLEAN of the hard facts and banned phrases (em-dash, over-confidence, an "
+                "unasked work-authorization mention, your never-say list).\n"
+                "  That is all it checks. The writer writes once, and nothing reviews how it sounds "
+                "(knowledge-base/17-writing.md).")
     out = [f"voice_check: {len(findings)} finding(s), fix before this passes.\n"]
     for cat, frag, why in findings:
         out.append(f"  [{cat}] “{frag}”\n      {why}")
@@ -330,22 +335,27 @@ def selftest() -> int:
     def cats(t, never=(), auth=True):
         return {c for c, _, _ in check(t, never=list(never), auth_check=auth)}
 
-    # dashes
+    # dashes: em-dash only in sendable text (en-dashes are valid in date ranges)
     want("dash: em-dash flagged", DASH_CAT in cats("Two of the vans \u2014 the white ones \u2014 need tires."))
-    want("dash: en-dash flagged", DASH_CAT in cats("Two of the vans \u2013 the white ones \u2013 need tires."))
-    want("dash: spaced double-dash flagged", DASH_CAT in cats("Two of the vans -- the white ones -- need tires."))
+    want("dash: en-dash date range is clean", DASH_CAT not in cats("Night baker, 2015\u20132019, at Hooli Bread."))
+    want("dash: spaced double-dash is clean", DASH_CAT not in cats("Two of the vans -- the white ones -- need tires."))
     want("dash: a hyphenated word is clean", DASH_CAT not in cats("A part-time, well-paid post at a two-story clinic."))
 
     # over-confidence
-    for txt in ["That's exactly the wrench the crew needed.", "A warehouse recount is exactly how I spent last spring.",
+    for txt in ["A warehouse recount is exactly how I spent last spring.",
                 "Double-entry reconciliation was already how I closed the books.",
                 "The Hooli loading dock has the very same problem I faced at Umbrella.",
                 "Your bakery has the same problems I tackled at Northwind.",
-                "A night-shift cashier job would be a perfect fit.", "I know exactly how your stockroom should run.",
+                "A night-shift cashier job would be a perfect fit.",
+                "This route sheet and I are a perfect match.",
+                "Counting the till twice is close to how I work.",
+                "Your clinic\u2019s morning huddle is exactly how I work.",
+                "I know exactly how your stockroom should run.",
                 "Reworking a bus route is exactly what I did at Initech."]:
         want(f"over-confidence flagged: {txt!r}", OVER_CAT in cats(txt))
     for txt in ["We tried a paper sign-in sheet at Globex and dropped it after a month.",
                 "The lease ran for exactly nine months.", "I've already moved my tools to the new shop.",
+                "The freezer holds exactly forty trays.",
                 "I don't know how your crews divide the weekend calls."]:
         want(f"over-confidence clean: {txt!r}", OVER_CAT not in cats(txt))
 
@@ -356,6 +366,8 @@ def selftest() -> int:
     want("auth: 'my visa' flagged", AUTH_CAT in cats("My visa paperwork is with the consulate this month."))
     want("auth: 'I'd need sponsorship later' flagged",
          AUTH_CAT in cats("The ward rota suits me, though I'd need sponsorship next year."))
+    want("auth: curly-apostrophe 'I\u2019d need sponsorship later' flagged",
+         AUTH_CAT in cats("The ward rota suits me, though I\u2019d need sponsorship next year."))
     want("auth: subjectless 'Will need sponsorship later.' flagged",
          AUTH_CAT in cats("Weekends are fine. Will need sponsorship after June."))
     want("auth: an answer to the question in the same paragraph is clean",
@@ -370,27 +382,31 @@ def selftest() -> int:
     want("auth: config off turns the family off",
          AUTH_CAT not in cats("I won't require sponsorship for this post.", auth=False))
 
-    # filler questions
+    # filler questions are retired and left to the writer's judgment
     for txt in ["Before the panel, could you tell me what the next interview involves?",
                 "Could you let me know who I'll be speaking with at the depot?",
                 "Please send the audit scope so I can prepare.",
                 "Is there anything specific I should review before the classroom visit?",
-                "I'm curious whether your drivers bid on routes."]:
-        want(f"filler flagged: {txt!r}", FILLER_CAT in cats(txt))
-    for txt in ["Thursday at 3 works for me. Should I bring my nursing license or will HR copy it online?",
-                "My shift ends at 4, so any time after that is fine.",
-                "I prepared the quarter-end schedules for Umbrella."]:
-        want(f"filler clean: {txt!r}", FILLER_CAT not in cats(txt))
-    want("filler: the voice:allow filler marker clears it",
-         FILLER_CAT not in cats("Please send the audit scope so I can prepare. <!-- voice:allow filler -->"))
-    want("filler: a voice:allow marker survives sendable_prose",
-         FILLER_CAT not in cats(sendable_prose("# Q\n---\nPlease send the scope so I can prepare.\n"
-                                                "<!-- voice:allow filler: I need the file list -->\n---\n")))
+                "I'm curious whether your drivers bid on routes.",
+                "Does the badge office need my nursing license before orientation?"]:
+        want(f"filler family retired, clean: {txt!r}", not check(txt, never=[], auth_check=True))
     want("auth: a voice:allow visa marker survives sendable_prose",
          AUTH_CAT not in cats(sendable_prose("# Q\n---\nI'm authorized to work in the US.\n"
                                               "<!-- voice:allow visa: the recruiter asked -->\n---\n")))
     want("sendable_prose: other comments are still dropped",
          "hidden" not in sendable_prose("# Q\n---\nPlain answer. <!-- hidden note -->\n---\n"))
+    _mapped = ("# Northwind: cover note\n\n---\n\nHi, I ran evening shift audits at Globex.\n\n---\n\n"
+               "Unheaded notes table\n\n| Line | JD line \u2014 it answers |\n")
+    want("cover_body: an em-dash in a trailing unheaded mapping table is not checked",
+         DASH_CAT not in cats(cover_body(_mapped)))
+    want("cover_body: Windows line ends and a space after the fence are read the same",
+         DASH_CAT not in cats(cover_body(_mapped.replace("---\n", "--- \r\n"))))
+    want("cover_body: an em-dash inside the cover body is still flagged",
+         DASH_CAT in cats(cover_body(_mapped.replace("at Globex.", "at Globex \u2014 solo."))))
+    want("cover_body: _is_cover_path picks cover notes and skips screener answers",
+         _is_cover_path("applications/x/cover-letter/cover-note.md")
+         and _is_cover_path("applications/x/message.md")
+         and not _is_cover_path("applications/x/screener/a.md"))
 
     # the never-say list, parsed from a synthetic 17-writing.md
     kb = ("# 17 Writing\n\n## Never-say list\n\n<!--\n- `example phrase` : an example that must not fire\n-->\n\n"
@@ -467,8 +483,8 @@ def selftest() -> int:
         want("sandbox: a REAL run still applies the user's never-say list", real.returncode != 0 and NEVER_CAT in real.stdout)
     # A selftest that adopts the sandbox after it imports config has already read your settings. These
     # few open no file of yours (audited), so they need none; a new script has to pick a side here.
-    no_read = {"adr_debt.py", "doctor.py", "open_tab_sweep.py", "presubmit_check.py", "render_cover.py",
-               "subject_check.py", "tracker_check.py", "why_check.py", "work_history_check.py"}
+    no_read = {"adr_debt.py", "doctor.py", "render_cover.py", "scaffold.py", "tracker_check.py",
+               "writer_packet.py"}
     boxed, bad = 0, []
     for f in sorted(Path(__file__).resolve().parent.glob("*.py")):
         src = f.read_text(encoding="utf-8")
@@ -512,7 +528,7 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     if sendable:
-        text = sendable_prose(text)
+        text = cover_body(text) if argv and _is_cover_path(argv[0]) else sendable_prose(text)
     findings = check(text)
     print(render(findings))
     return 1 if findings else 0

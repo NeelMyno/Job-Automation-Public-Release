@@ -76,7 +76,7 @@ def _knob_days() -> int:
 
 
 N_DAYS = _knob_days()
-OWED_TOKEN = re.compile(r"@OWED\[\s*(them|you)\s*\|\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|\?)\s*\|\s*([^\]]*?)\s*\]")
+OWED_TOKEN = R.OWED_RE
 ISO_ANY = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
 KEEP_LIVE = re.compile(r"\bno[- ]auto[- ]ghost\b", re.I)   # your "keep it live": the row's next carries "no auto-ghost"
 NO_COMMIT = re.compile(r"^\s*-\s*\*\*Commits:\*\*\s*(?:don['’]?t|do not)\s+commit\b", re.I | re.M)
@@ -163,16 +163,16 @@ def candidates(repo: Path = REPO, today: date | None = None, t: R.Tracker | None
             continue
         co, nxt = R.s(r.get("co")), R.s(r.get("next"))
         owed = OWED_TOKEN.findall(nxt)
-        them = sorted(d for d in (_iso(x) for o, x, _w in owed if o == "them" and x != "?") if d)
+        them = sorted(d for d in (_iso(x) for o, x, _t, _w in owed if o == "them" and x != "?") if d)
         if not them or (today - them[-1]).days < N_DAYS:
             continue
         chase = them[-1]
         c = Candidate(i, co, R.s(r.get("role")), st, chase)
         if KEEP_LIVE.search(nxt):
             c.blocks.append("the row says no auto-ghost (you keep it live)")
-        if any(o == "them" and d == "?" for o, d, _w in owed):
+        if any(o == "them" and d == "?" for o, d, _t, _w in owed):
             c.blocks.append("an undated @OWED[them|?] is open")
-        if any(o == "you" for o, _d, _w in owed):
+        if any(o == "you" for o, _d, _t, _w in owed):
             c.blocks.append("an @OWED[you] is open on the row")
         later = sorted({d for d in ISO_ANY.findall(nxt) if d > chase.isoformat()})
         if later:
@@ -208,8 +208,11 @@ def _js(s: str) -> str:
 
 def _field_span(obj: str, key: str):
     """(start, end) of the double-quoted value of `key` in one tracker object, or None."""
-    m = re.search(r"(?:^|[{,\s])" + key + r'\s*:\s*("(?:[^"\\]|\\.)*")', obj)
-    return (m.start(1), m.end(1)) if m else None
+    # whole strings are skipped first, so a key's name inside another field's text is never taken for it
+    for m in re.finditer(r"(?<![\w$])" + key + r'\s*:\s*("(?:[^"\\]|\\.)*")|"(?:[^"\\]|\\.)*"', obj):
+        if m.group(1):
+            return m.start(1), m.end(1)
+    return None
 
 
 def _close_owed(text: str, when: str, status: str = "ghosted") -> tuple[str, int]:
@@ -218,8 +221,9 @@ def _close_owed(text: str, when: str, status: str = "ghosted") -> tuple[str, int
     def rep(m):
         nonlocal n
         n += 1
-        what = m.group(3).replace("]", ")")
-        return f"@OWED-closed[{m.group(1)}|{m.group(2)}|{what}; {status} {when}]"
+        what = m.group(4).replace("]", ")")
+        at = f"T{m.group(3)}" if m.group(3) else ""
+        return f"@OWED-closed[{m.group(1)}|{m.group(2)}{at}|{what}; {status} {when}]"
     return OWED_TOKEN.sub(rep, text), n
 
 
@@ -532,6 +536,10 @@ def _cases(check, verdict, tempfile) -> int:
         check("nothing else in the file changed (the other rows byte for byte)",
               len(t2.apps) == len(t.apps)
               and [a for a in t2.apps if a["co"] != "Acme Nursing"] == [a for a in t.apps if a["co"] != "Acme Nursing"])
+        closed_timed, n_timed = _close_owed("@OWED[them|2030-05-01T14:30|panel link]", "2030-05-20")
+        check("closing a timed @OWED preserves THH:MM inside @OWED-closed",
+              n_timed == 1 and closed_timed == "@OWED-closed[them|2030-05-01T14:30|panel link; ghosted 2030-05-20]",
+              closed_timed)
         new_p, _ = ghost_html(t.html, t, quiet.idx, "2030-05-20", "never applied", status="passed")
         qq = next(a for a in R.load_tracker(html=new_p, repo=r).apps if a["co"] == "Acme Nursing")
         check("the status parameter writes passed into status, the next prefix and the closed @OWED",

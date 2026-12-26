@@ -1,5 +1,7 @@
 # Company research: Company
 
+What they make: "[verbatim quote from their site]" (sources/<file>)
+
 [One-line summary + which stored sources everything traces to]
 
 ## What Company builds

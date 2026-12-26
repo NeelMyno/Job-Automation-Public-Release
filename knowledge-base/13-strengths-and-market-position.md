@@ -39,10 +39,9 @@ reading someone else's résumé. -->
 
 ## Numbers you can actually use
 
-<!-- Every number here needs a source you could point to if an interviewer pushed on it. See the
-"Honesty & sourcing" section of `knowledge-base/07-master-resume.md` for what "traceable" actually
-means: a number you can't defend under a follow-up question doesn't belong here, however good it
-sounds. -->
+<!-- Every number here needs a source you could point to if an interviewer pushed on it. See
+`knowledge-base/00-facts.md` §6 ("Verified numbers") for what "traceable" actually means: a number
+you can't defend under a follow-up question doesn't belong here, however good it sounds. -->
 
 - [Metric] → [source / how you know it's true]
 
@@ -74,6 +73,6 @@ yourself specifically for this. Ask what you're underrating just because it neve
 
 ## Related
 
-- `knowledge-base/07-master-resume.md`: the honesty/sourcing rule every number above has to pass
+- `knowledge-base/00-facts.md`: the honesty/sourcing rule every number above has to pass, and the
+  skills/tools raw material step 1 grades
 - `knowledge-base/14-positioning-and-visibility.md`: where this audit's output actually gets used
-- `knowledge-base/05-skills-competencies.md`: the raw material step 1 of the method grades

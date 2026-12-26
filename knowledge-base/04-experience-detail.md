@@ -1,17 +1,18 @@
 <!--
-This file isn't one of the four required (★) files in INDEX.md. Think of it as the reservoir behind
-the résumé: 07-master-resume.md stays tight and curated, this file holds the same work in full,
-unabridged detail, so a future tailoring pass has real material to pull a new bullet from instead of
-you trying to remember a specific number from three years ago. Optional, and most people build it out
-gradually, one employer block at a time. Delete each comment block below as you fill in the section
-above it.
+This file isn't one of the three required (★) files in INDEX.md. Think of it as the reservoir behind
+the résumé: 00-facts.md stays tight and canonical, this file holds optional story depth so a future
+tailoring pass has real detail to pull from instead of you trying to remember a specific context from
+three years ago. Cite `F-` IDs from `00-facts.md` instead of restating dates, titles, or numbers.
+Optional, and most people build it out gradually, one employer block at a time. Delete each comment
+block below as you fill in the section above it.
 -->
 
 # Experience Detail
 
 One block per employer, most recent first, each one deeper than anything that fits in
-`07-master-resume.md`. Nothing here goes on a résumé or a form directly. It's raw material an agent
-pulls from and reframes, following the four tailoring dials in `08-application-playbook.md`.
+`00-facts.md` (cite `F-` IDs rather than duplicating dates, titles, or numbers). Nothing here goes
+on a résumé or a form directly. It's raw material an agent pulls from and reframes, following the
+four tailoring dials in `08-application-playbook.md`.
 
 ## [Company]: [Role]
 
@@ -48,7 +49,7 @@ output).]
 <!--
 The detailed version: sub-bullets, one per real thing you built or drove, with as much specific
 detail (scope, tools, who else was involved, what changed because of it) as you actually have. This is
-the raw material 07-master-resume.md's tight one-line bullets get compressed from.
+the raw material résumé bullets get compressed from; cite `F-` IDs from `00-facts.md` for numbers.
 -->
 
 - [Detailed sub-bullet]
@@ -60,7 +61,7 @@ the raw material 07-master-resume.md's tight one-line bullets get compressed fro
 
 <!--
 A permanent record, not a scratch pad: mirrors the `never:` line convention in
-07-master-resume.md's canonical-facts block. If you or an agent ever find out that something claimed
+00-facts.md's canonical-facts block. If you or an agent ever find out that something claimed
 about a past role wasn't quite true (a title that got rounded up, a metric that didn't hold, a project
 described as solo that wasn't), don't just quietly fix the claim and move on. Log it here permanently,
 the same way a `never:` line remembers a correction instead of letting the same mistake happen twice.
@@ -71,6 +72,6 @@ An engine that can quietly forget its own past mistakes is more dangerous than o
 
 ## Related
 
-- `knowledge-base/07-master-resume.md`: the tight, curated résumé this reservoir feeds
+- `knowledge-base/00-facts.md`: the canonical facts and `F-` IDs this reservoir deepens
 - `knowledge-base/12-application-answers.md`: §4 has the actual policy on volunteering a compensation number
 - `knowledge-base/08-application-playbook.md`: the tailoring dials that decide what gets pulled from here

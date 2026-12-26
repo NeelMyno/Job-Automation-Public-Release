@@ -1,91 +1,72 @@
 # Tooling Stack: what powers the crawl and the research
 
-This file is different from most of the knowledge base: it ships **filled in**, not blank. It
-documents the engine's own architecture (what already works with zero setup, versus what you could
-optionally add), not a fact about you. Edit it whenever you actually add or remove a tool, so it
-stays true instead of aspirational.
+This file describes the tools shipped with the repo. Use the installation table below for tools you add yourself. For prerequisites and first-run setup, see [SETUP.md](../SETUP.md).
 
 ## The one rule that governs everything (account safety)
 
-`CLAUDE.md` §0.2 (the Account Law) owns this rule; this is what it means for tools. No agent, script
-or tool in this repo touches LinkedIn by any route: no browser, no page read, no fetch, no proxy, no
-scraper, not even one "read-only" page. No agent drives your other logged-in major accounts (email,
-social, job-board accounts that ban automation) in any browser either. Logged-out public web search
-and the official command-line tools you set up yourself, at normal volume, are fine. If a tool's
-setup asks for your LinkedIn password or session, or offers to read LinkedIn for you, it doesn't
-belong in this file.
-
-The one carve-out: filling, never submitting, a public job application form (Greenhouse, Lever,
-Ashby, Workable, SmartRecruiters, a Workday form you sign into yourself), in the browser tool's own
-separate window. `.claude/rules/application-protocol.md` §14 bounds it.
+[CLAUDE.md](../CLAUDE.md) §0.2 covers account safety. Use logged-out public search and public job feeds. Keep LinkedIn and logged-in major accounts outside the agent's tools. For public application forms, see the [application protocol](../.claude/rules/application-protocol.md) §14.
 
 ## What this repo already uses, no setup required
 
-The job crawler (`pipeline/job-crawler/`) is free and needs no login. It is **not a fixed list of
-boards or sources**: the agent adds company boards and switches sources on as your search needs
-them, and the latest crawl's own JSON `sources` list is the only true answer to "what did it
-search". The crawler reads three kinds of source, and the agent's web search adds a fourth:
+Once the Python dependency is installed and you have entered at least one title in `filters.yaml`, the [job crawler](../pipeline/job-crawler/README.md) can search with an empty `boards.yaml`. The agent also searches the web for openings. Check the latest crawl's `sources` list to see which sources actually ran, which used cached results and which failed or were skipped.
 
-1. **Company job boards on six applicant tracking systems (ATSes)**: Greenhouse, Lever, Ashby,
-   SmartRecruiters, Workable and Workday, each through its own public JSON endpoint. The boards live
-   in `boards.yaml`, and `discover.py` fills it:
-   - `--sweep` finds companies on the first five ATSes in the free Common Crawl URL index and keeps
-     only those with open postings matching your titles;
-   - `--company "Name"` guesses and checks a named company's board on those five;
-   - `--urls -` takes any job or careers links (all six ATSes, Workday included) and adds the live
-     boards;
-   - `--queries` prints web-search queries for your titles; the agent runs them and pipes the
-     result links into `--urls -`.
-2. **Free job APIs** in `sources.yaml`. On by default: Himalayas, Jobicy, Remotive, Remote OK
-   (remote jobs). On once you set a free key in your environment: USAJOBS (US federal jobs).
-   Off by default: The Muse (its docs ask for registration beyond testing) and We Work Remotely
-   (its terms haven't been read). Each source keeps the minimum interval its own terms ask for.
-3. **The monthly Hacker News "Who is hiring?" thread**, through the free public Algolia API.
+### Company job boards
 
-**Coverage, plainly.** Workday boards can't be guessed, so they come in only through `--urls`
-links. iCIMS, Taleo, Oracle, SuccessFactors and other systems are not read directly. For an employer
-on one of those, the agent finds the posting by web search, adds it to `pipeline/tracker.html` as an
-APPLICATIONS `lead` row (shape: `.claude/rules/records-format.md` §1), ranks it with the crawled
-jobs, and still fills that employer's application form for you. In many fields (healthcare,
-teaching, trades, retail, government, local employers) most postings sit on those systems, and the
-free feeds above are mostly remote jobs, heavy on tech. So web search ("<title> jobs <city>", the
-employers' own career pages) is a fourth source in its own right, not a fallback. `pipeline/job-crawler/README.md` has the full detail and how to add a new
-ATS or source.
+`discover.py` finds and checks public boards before adding them to `boards.yaml`. An applicant tracking system, or ATS, is the service an employer uses to list jobs and collect applications.
+
+- `--sweep` searches the Common Crawl URL index for boards on Greenhouse, Lever US and EU, Ashby, SmartRecruiters, Workable, BambooHR, Rippling, Gem, Recruitee, Breezy, Pinpoint and Polymer. It checks for open jobs matching your titles and location settings.
+- `--company "Name"` checks likely board names for an employer you choose.
+- `--urls -` reads pasted job or careers links. It also handles Workday, Eightfold, Oracle Recruiting Cloud and Phenom, which need a link to identify the employer's site.
+- `--queries` prints searches for your titles. The agent can run them and pass the resulting links to `--urls -`.
+
+### Public job feeds
+
+The settings live in [sources.yaml](../pipeline/job-crawler/sources.yaml).
+
+| Source | When it runs |
+|---|---|
+| Himalayas, Jobicy, Remotive and Remote OK | On by default for remote jobs |
+| USAJOBS | When `USAJOBS_API_KEY` and `USAJOBS_EMAIL` are set in the environment |
+| The Muse | Off by default. See the registration notes in `sources.yaml`. |
+| We Work Remotely | Off by default. Check its terms against the crawler's local cache before enabling it. |
+| HN Jobs | Off by default. Uses the official Hacker News API for job stories. |
+
+The crawler also reads the monthly Hacker News “Who is hiring?” threads through the Algolia search API. It looks across threads for comments within your search window. The default is 72 hours. Set `lookback_hours: 2160` in [filters.yaml](../pipeline/job-crawler/filters.yaml) for 90 days.
+
+### Web search
+
+The agent searches employers' own pages and other public sources for every field. This is especially useful for local openings and employers using systems such as iCIMS, Taleo or SuccessFactors. The agent can add a posting from any of these sources as a `lead` in [pipeline/tracker.html](../pipeline/tracker.html). See [records-format.md](../.claude/rules/records-format.md) §1 for the row format.
+
+The [crawler guide](../pipeline/job-crawler/README.md) covers source settings, discovery, pay, filters and checks for whether a posting is still open.
 
 ## What fills the forms and builds the PDFs, also shipped
 
-The browser tool (`chrome-devtools-mcp`, listed in `.mcp.json` for Claude Code and
-`.codex/config.toml` for Codex; no keys, needs Node.js and Google Chrome) is how the agent fills every
-application form, in its own Chrome profile. If a session has no browser tool,
-`python3 scripts/doctor.py --fill` prints the steps to switch it on, and the agent fills the form
-after the restart. `weasyprint` renders your résumé and cover letter to PDF (`resume/README.md`,
-`scripts/render_cover.py`).
+The browser tool is `chrome-devtools-mcp`, configured in [.mcp.json](../.mcp.json) for Claude Code and [.codex/config.toml](../.codex/config.toml) for Codex. It uses Node.js and Google Chrome in a separate browser profile. It needs no API key.
+
+If the agent's tool list has no browser tool, run `python3 scripts/doctor.py --fill` from the repo folder. Follow the steps it prints and restart the session. The agent checks the tool list again and continues with the form.
+
+[scripts/form_blanks.js](../scripts/form_blanks.js) reads the fields and attached files from the page. [scripts/fill_ready.py](../scripts/fill_ready.py) checks the saved read-back at handover.
+
+WeasyPrint renders the résumé and cover letter to PDF. See the [résumé build instructions](../resume/README.md) and [scripts/render_cover.py](../scripts/render_cover.py).
 
 ## Optional: deepens research if you add it
 
-Everything below is an option, not a requirement; the crawler and the tailoring engine both work
-with none of it. Add a row only once you've actually installed and configured the thing; an entry
-here that isn't real yet belongs in "Considered & deferred," not this table.
+The crawler and document tools work without the following additions. Check the account rules before choosing a research service.
 
-| Stage | Tool | Why you'd add it | Auth needed |
+| Task | Optional tool | What it can help with | Access |
 |---|---|---|---|
-| Company/market research | A web-search MCP server | Pulls recent news, funding, and culture context beyond what a JD alone tells you | Usually an API key |
-| Finding referral nodes | A people-search tool | Surfaces real names and titles at a target company worth researching before outreach, though never a substitute for confirming the person is real | Usually an API key, often paid |
+| Employer research | A web-search MCP server | Recent news, public reports and changes at an employer | Often an API key |
+| Referral research | A people-search service | Public names and roles to verify before drafting outreach | Often an API key or paid access |
 
 ## Considered & deferred
 
-<!-- Start this empty. Every time you look at a tool and decide not to add it, log one line here:
-what it was, and why you passed. That turns a one-time evaluation into a permanent record, so a
-future session doesn't burn an hour re-researching the same option. -->
+Record the tool, the date and the reason you passed on it. This gives the next session a place to check before repeating the research.
 
 - [ ]
 
 ## Install scope
 
-This file describes what's *possible*, not what's *installed*. Keep those two facts from blurring
-together, or a fresh session will assume a tool exists that was only ever discussed here. Before
-relying on anything from the table above, confirm it's real: check for its entry in your MCP config,
-or run it and see if it actually resolves.
+Record a tool here once you have installed it and confirmed that the agent can use it. Give the location of the configuration file, leaving credentials out of this table.
 
 | Tool | Actually installed? | Config lives at |
 |---|---|---|
@@ -93,9 +74,8 @@ or run it and see if it actually resolves.
 
 ## Related
 
-- `knowledge-base/12-application-answers.md`: the rule that no tool, however good its research, ever
-  gets to type a value that isn't traceable to a knowledge-base file
-- `knowledge-base/09-current-search.md`: where a lead the crawler or a research tool surfaces
-  actually gets recorded
-- `pipeline/job-crawler/README.md`: the crawler this file's second section documents
-- `resume/README.md`: the exact `weasyprint` command this repo uses
+- [00-facts.md](00-facts.md) holds the fact IDs used in application material.
+- [12-application-answers.md](12-application-answers.md) holds standing answers for forms.
+- [09-current-search.md](09-current-search.md) describes the active search.
+- [pipeline/job-crawler/README.md](../pipeline/job-crawler/README.md) explains the search commands and results.
+- [resume/README.md](../resume/README.md) gives the PDF build command.

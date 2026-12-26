@@ -26,6 +26,7 @@ sources:
     # passed to other boards); drop expired jobs. No keyless rate limit is published.
     country: US               # remote jobs open to this country; "" for any
     max_queries: 5            # one search per title, up to this many titles per run
+    max_pages: 5              # pages of 20 results per query
     min_interval_minutes: 60
 
   jobicy:
@@ -38,6 +39,7 @@ sources:
     geo: usa                  # "" for any region
     count: 50                 # jobs per query, 1 to 200
     max_queries: 5
+    max_pages: 3              # follows hasMore/nextCursor up to this many pages
     min_interval_minutes: 60
 
   remotive:
@@ -89,4 +91,11 @@ sources:
     # pages read; the floor here is one fetch an hour.
     location: ""              # optional, e.g. "Denver, Colorado"
     max_queries: 5
+    min_interval_minutes: 60
+
+  hn_jobs:
+    enabled: false
+    # Official Hacker News job stories (Firebase API, no key, no login).
+    # https://hacker-news.firebaseio.com/v0/jobstories.json
+    # Turn on if you want startup job stories alongside the monthly "Who is hiring?" thread.
     min_interval_minutes: 60

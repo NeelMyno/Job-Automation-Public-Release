@@ -28,7 +28,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|apply_patch|WebFetch|web_fetch|mcp__.*",
+        "matcher": "Bash|shell_command|exec_command|apply_patch|Edit|Write|MultiEdit|NotebookEdit|WebFetch|web_fetch|mcp__.*",
         "hooks": [
           {
             "type": "command",

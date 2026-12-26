@@ -3,58 +3,63 @@ This is the ONE owner of how your writing sounds. No other file in this repo sta
 CLAUDE.md, the application playbook, the commands and the skills all point here. If you find a voice
 rule anywhere else, move it here and leave a pointer behind.
 
-The method and the principles below are general and work for anyone. The sections marked
-"YOU FILL THIS IN" are where your own voice comes from: your own description of how you write, real
-messages you wrote and sent, and the phrases you never want to see.
-Delete
-each comment block once you have filled in the section under it. Your stories and reasons live next
-door in `knowledge-base/18-in-your-own-words.md`.
+The method and the principles below are general and work for anyone in any field. The sections
+marked "YOU FILL THIS IN" are where your own voice comes from: your own description of how you
+write, real messages you wrote and sent, typed model answers, and the phrases you never want to
+see. Delete each comment block once you have filled in the section under it. Your stories, choices,
+reasons and opinions live next door in `knowledge-base/18-in-your-own-words.md`.
 -->
 
 # 17 · Writing: how anything you send should sound
 
-This file is the only owner of how your writing sounds, on every surface: résumés, cover letters,
+This file is the only owner of how your writing sounds, on every surface: resumes, cover letters,
 form answers, messages to founders, recruiters and hiring managers, emails, replies, follow-ups,
 thank-you notes, LinkedIn posts, profile and bio copy, connection notes and DMs, cold outreach,
 portfolio or work-sample copy if you keep one, interview talking points, and the replies an agent
 writes to you in chat. Every other file links here and never restates a voice rule.
 
-A long list of banned shapes teaches a writer to write to the checker: the copy passes and still
-reads like a machine. The only test that holds up is reading it aloud as yourself, and a second
-reader doing the same. The two scripts this file mentions are a floor under that test, never a
-replacement for it.
+`scripts/voice_check.py` is a narrow floor that checks only hard facts and named phrases (em-dashes,
+named over-confidence phrases, unasked work-authorization mentions, and your never-say list). There
+is no style detector or voice judge. Your own typed writing and your own read are what decide how
+something sounds.
 
 ## The one test
 
-Read it out loud as yourself, to this one person. Would you say it that way to someone you have known
-for years? If a sentence sounds like a brochure, a résumé bullet, a press release or a machine,
-rewrite it until it sounds like you talking.
+Read it out loud as yourself, to this one person. Would you say it that way to someone you have
+known for years? If a sentence sounds like a brochure, a resume bullet, a press release or a
+template, rewrite it from the facts until it sounds like you talking.
 
 ## Why generated applications read as generated
 
-1. **Nothing real to stand on.** A writer given only a job post and a fact sheet has no story, reason
-   or opinion of yours to use, so it fills the gap with the average applicant: a moment of being
-   drawn in, an insight about the employer's business, a feeling.
-2. **Instructions with no answer on record.** "Say why this company excites you" cannot be
-   answered from facts alone if you never said why.
-3. **Bridges instead of talk.** Quote the posting, then tie it to a line from the résumé. It's a
-   template, and a reader sees that in one line.
-4. **A reviewer with the same blind spot.** A reviewer that has never seen your own writing passes
-   whatever sounds competent. Give it your own text to compare against.
+1. **Nothing real to stand on.** A writer given only a job post and a fact sheet has no story,
+   choice, reason or opinion of yours to use, so it fills the gap with the average applicant: a
+   moment of being drawn in, an insight about the employer's business, a feeling.
+2. **Instructions with no answer on record.** "Say why this company excites you" cannot be answered
+   from facts alone if you never said why.
+3. **Bridges instead of talk.** Quote the posting, then tie it to a line from the resume. It reads
+   like a template in one line.
+4. **Writing to a checker.** Style detectors and rewrite loops push prose toward stiff, clipped
+   patterns that pass a rule without sounding like a person.
 
 ## Where the words come from (the main rule)
 
-- **Your material, in your words.** Build every cover letter and every "why us" or "about you" answer
-  from one or two entries in `knowledge-base/18-in-your-own-words.md`, retold shorter, the way you
-  told them. `03-career-narrative.md` and your voice samples below count too.
-- **Facts** about you come from `knowledge-base/`. Facts about the employer come from a stored source
-  in the dossier's `sources/`.
-- **No unrecorded inner life.** No moment of discovery, feeling, reaction, motive, opinion or habit
-  that isn't in your material or your own words. If nothing fits this employer, say less. A blank
-  file 18 is fine; the letter is just short.
+- **Your material, in your words.** Build every cover letter and every "why us" or "about you"
+  answer from entries in `knowledge-base/18-in-your-own-words.md` (across all tables: choices,
+  stories, opinions, reasons) and your own typed samples below.
+- **Facts** about you come from `knowledge-base/00-facts.md` and `04-experience-detail.md`. Facts
+  about the employer come from a stored source in the dossier's `sources/`.
+- **Use only what is on record, at the strength recorded.** No unrecorded moment of discovery,
+  feeling, reaction, motive, opinion or habit. One sentence of plain reasoning is allowed only if
+  marked `(reasoning)` for your confirmation before sending. If nothing fits this employer, say less.
+  A blank file 18 is fine; the letter is just short.
+- **Past tense for former employers.** Describe past roles in the past tense.
 - **Cut, don't hedge.** A claim that needs a qualifier to stay true gets cut.
-- **Never copy a sentence** from this file, the knowledge base, a dossier or another letter. Wording
-  that gets reused turns into a template fast.
+- **Never copy an agent-written sentence** from this file, a dossier or another letter. Your own
+  typed lines may be reused whole if true and not recently used; agent-written text is never a
+  model, even if you approved it earlier.
+- **AI in the work:** If a posting asks for AI in the job itself, a cover letter may honestly
+  mention how you use AI tools in your process (only what is on record). Never claim AI wrote your
+  application copy when a person asks whether you wrote it yourself.
 
 ## How you write, in your own words (YOU FILL THIS IN)
 
@@ -62,110 +67,100 @@ rewrite it until it sounds like you talking.
 Describe, in your own words, how you write when you write well. A paragraph or a few bullets is
 plenty. Things worth deciding: how formal you are with a stranger, whether you use humor, how you
 open and sign off, how you talk about numbers, what you do when a term might be unfamiliar, and
-anything you hate seeing in your own drafts. Quote yourself; don't polish it. This is the section an
-agent reads first, so write it the way you'd explain it to a friend.
-
-Example shape (not to be copied): "I write the way I talk to a colleague I like. Full sentences,
-plain words, a bit of dry humor. I explain any term the reader might not know. I sign off with
-'Thanks,' and my first name."
+anything you hate seeing in your own drafts. Quote yourself; don't polish it.
 -->
 
 [Write your own here.]
 
-## What good writing means here (the general principles)
+## What natural typed writing does
 
-These hold for anyone. Your own description above sharpens them; where the two disagree, yours wins.
+These hold for anyone. Your own description and typed samples sharpen them; where the two
+disagree, yours wins.
 
-1. **Plain, everyday words.** The words you'd use across a table, not the words of a job post.
-2. **Full sentences that carry their reason.** Join thoughts the way people talk ("so", "because",
-   "which is why"). A run of short, clipped sentences reads like a list of bold claims. A short
-   sign-off line is fine. If you naturally write short, your samples win.
-3. **Write like you have known them for years.** Relaxed and direct, "you" and "your team". No
-   ceremony, no "I am writing to express my interest".
-4. **Leave nothing ambiguous.** Say who did what and why. The first time a term the reader may not
-   know comes up (an internal product name, an acronym from your field), explain it in plain words in
-   that sentence, then keep using plain words instead of repeating the acronym. Don't squeeze facts
-   into side clauses; give them their own sentence.
-5. **An example when it helps something click.** A well-known product or an everyday situation. It
-   has to be accurate. One or two per message at most.
-6. **A little dry humor is welcome if it's yours**, about the situation, never at the reader or
-   anyone's company.
-7. **Numbers, calmly.** Put the number in a normal sentence with what it measured. No trophy verbs
-   (drove, boosted, achieved, delivered, transformed), and no cause your records don't support.
-8. **Tie your work to theirs in one plain sentence, if you have something real.** Check their live
-   site the day you write, because companies change. Say a plain fact about what their customers,
-   patients, students or crews do, in your words, and what you'd want to do there. Never hand their
-   posting back to them, recite their website, explain their business to them, or weld one of their
-   numbers to your reason. Don't tell them their work is just like your old job; said once it's fine,
-   said by habit it becomes over-confidence.
-9. **Never over-confident.** No "that's exactly how I work", "the same problem I solved", "I know
-   exactly how to", "perfect fit", nothing that sounds like you have it all figured out. No selling,
-   bragging or trying to prove anything. And no apologizing or naming gaps either: plain, true things
-   about your work are enough.
-10. **Open and close like your own emails.** Use the greeting and sign-off you actually use (see your
-    section above). End on the next step or an easy line.
-11. **Punctuation.** Periods and commas. No em-dashes in anything you send (`scripts/voice_check.py`
-    flags them). A colon only where people normally use one, not to set up a reveal.
-12. **Every message is written fresh, even in a batch.** When several go out the same day, no two
-    share an opening, an introduction of you, a closing, a joke or an analogy, and each picks the one
-    piece of your work that fits that company instead of the same list every time. The reviewer reads
-    a batch side by side to catch this.
-13. **No line or question just for the sake of it.** Ask only what you actually need answered, and
-    cut any sentence that is there to fill space or sound polite. `voice_check.py` flags the common
-    filler questions; if you really do want the answer, keep it.
-14. **Thank someone once.** In a follow-up or a reply in a thread where you already thanked them,
-    don't thank them again, and don't repeat an offer you already made.
+- **Start with the answer or the situation.** No throat-clearing, no "I am writing to express my
+  interest."
+- **Let each sentence answer the previous one.** Join thoughts the way people talk ("so",
+  "because", "which is why").
+- **Compare two real things and take a side** without unrecorded disclaimers or both-sides padding.
+- **State lived opinions flatly.** Plain admissions of difficulty or mistakes are fine without
+  drama.
+- **An odd true detail can stay.** Real details are a little messy and do not wrap up neatly.
+- **Vary sentence length** with natural connectors. Sometimes lead with where, when or what
+  instead of "I".
+- **Keep trade vocabulary.** Explain project-only jargon briefly in plain words, or cut it. Use
+  short parenthetical labels for cold context instead of listing every feature of a tool.
+- **End on a plain fact or view**, not a coined moral or a summary of why you fit.
+- **Shorter means fewer points, each said in full.** Cut repeats, announcement lines and whole
+  points; never squeeze or chop sentences to hit a word count.
 
-## What a human application sounds like
+## Four moulds to avoid
 
-- It opens plainly: which job, and the one reason or story. Nobody needs a clever first line.
-- It has one small, true, concrete thing in it: something a customer said, a place you went, a
-  decision you made, a number. Real details are a little messy and don't wrap up neatly.
-- It says what you did and what happened, not what kind of worker you are.
-- It ends short: thanks, or the next step. No summary of why you fit.
-- **The swap test.** If another employer's name could go in and the sentence still works, it says
-  nothing about them. If any applicant could have written it, it says nothing about you.
+1. **The formula cover letter:** "Applying for X" -> employer bio -> fixed problem/fix/result arc
+   -> generic fit line -> portfolio URL.
+2. **The detached anecdote:** telling a neat story with none of your own view, choice or action in
+   it.
+3. **The clipped essay:** maxim opener, verdict per paragraph, coined moral at the end.
+4. **The unrecorded both-sides defense:** balancing a point with a polite disclaimer nobody asked
+   for and nothing in your record supports.
 
-**Telling a story.** Give the context first, in a sentence or two: where you were, what you did there,
-and what that place or tool is in plain words. Then tell it in the order it happened: how it started,
-what happened, what you did, how it went. Don't start in the middle, and end on how it went, not on
-what it proves. Describe people the way you'd say them out loud, not by their job title. Describe a
-tool or process by what it's for from the point of view of the person using it, never as a list of its
-functions.
+## How to write one
 
-**Choosing and ending.**
+1. **Find what it is about.** For a cover letter, finish this sentence first: "To call me, this
+   team has to believe I can ___."
+2. **Write forward once**, in plain chronological order when telling what happened, with no fixed
+   template of parts.
+3. **Use only what is on record**, at the strength recorded. No scene that is not on record with the
+   user or employer.
+4. **Check recently used pieces** so openings, order, endings and phrases do not repeat across a
+   batch. Never send the same story twice to one employer or recruiting agency.
+5. **Cut whole points, then repeats.** Stop when done.
 
-- Pick the story for this employer. Don't default to your best-known one.
-- One story per letter, not a tour of your career. The résumé is attached.
-- A "why us" answer opens from your real reason, in two or three sentences. Don't open by telling
-  them what they are. `knowledge-base/12-application-answers.md` owns what goes in it.
-- End on things that belong together, worded fresh each time, such as where you'd work and where to
-  see your work if you have some to show. Mention a start date only if they asked.
+## Rules keeping stable intent
 
-## The same voice on surfaces that aren't messages
+- **Context via short brackets**, never a job-list description of a tool or process.
+- **Reuse rule:** your own typed lines may be reused whole if true and not recently used; never
+  reuse agent-written lines.
+- **Order:** chronological when telling what happened, with no fixed set of paragraphs.
+- **The job picks the material:** story, choice, opinion or process. No default piece.
+- **One or two things per sentence.** A third thing gets its own sentence or goes.
+- **Company line:** something true and sourced about what they do, or nothing at all. Never hand their
+  posting back to them or explain their business to them.
+- **Why us:** 1 to 3 sentences from your real reason, per `knowledge-base/12-application-answers.md`
+  §5.1a.
+- **End when done.** A portfolio or work-sample link is optional; no forced location line.
+- **Register:** match your own typed samples above. Plain facts may repeat neutrally when true;
+  no trophy verbs (drove, boosted, achieved, delivered, transformed) and no unrecorded claims.
+- **Never over-confident.** No "perfect fit", "perfect match", "close to how I work", "that's
+  exactly how I work" or "I know exactly how to".
+- **Punctuation.** Periods and commas. No em-dashes in anything you send (`scripts/voice_check.py`
+  flags them). En-dashes are fine inside date ranges.
+- **Thank someone once.** In a follow-up or reply where you already thanked them, do not thank them
+  again or repeat an offer already made.
 
-- **Résumé.** Each line is a plain sentence or phrase a person could read aloud, not a clipped claim:
-  what you did, for whom, and what came of it, in everyday words. No trophy verbs, no titles you
-  didn't hold, no stacked numbers; a number sits in the line with what it measured. Whether lines are
-  first person or implied-subject is your call; record it in your rules below.
-- **Cover letter.** Which job, one real story that fits what they do, one plain sentence on them,
-  where to see your work if you have some to show, thanks.
-- **LinkedIn, connection notes, DMs, cold outreach.** Short because the box is short, never clipped:
-  one or two full sentences that say why you're writing to this person, tied to something real about
-  their work, and an easy ask. A first cold message is about 60 to 90 words; a link to your work is
-  optional. (An agent drafts these; you send them by hand.)
-- **A first reply to someone who reached out.** The same limit, and no work story: yes to the role
-  (or what you'd want to know first), where your résumé or work is, what's needed next. The stories
-  wait until they ask.
-- **Replies, follow-ups and thank-you notes.** Like your own sent emails: answer what they asked, end
-  on the next step.
-- **A notes box on a booking or scheduling form.** One short ordinary line, no agenda, no pitch.
-  "Thanks, see you then." is plenty.
-- **Form answers.** Answer the question that's actually printed, in plain sentences.
-  Work-authorization questions are answered from `knowledge-base/12-application-answers.md`, and only
-  where asked.
-- **Chat replies to you.** Plain words, full sentences, lead with the answer, no jargon or labels
-  you'd have to decode.
+## Emails, replies, outreach and dates
+
+- **Emails you initiate:** warm opener giving room to answer, why you are asking, a numbered list
+  with context and a bold question when asking more than one thing, big questions first, keep
+  personal edges, simple sign-off. Preserve any content the user provided verbatim.
+- **Replies:** answer only what was asked. End on the next step.
+- **Outreach:** carry one fetched observation about their work (when on disk in `sources/`), the
+  role and req ID (or `none on posting`), an optional link, and an ask shaped by whether they own
+  the hire. Common abbreviations are fine. Keep any personal profile-privacy rule in your rules
+  below.
+- **Dates in prose:** optional user rule. If you prefer not to put dates or ranges in prose, add it
+  to your `Never-say list` below; nothing is blocked by default.
+- **Booking or scheduling notes box:** one short ordinary line ("Thanks, see you then." is plenty).
+
+## Surface lengths
+
+- **Cover letter:** usually 80 to 150 words; shorter is fine when less is on record.
+- **Form answers:** match the size of the question. Hiring-team message boxes get 2 to 3 sentences.
+  Additional-notes boxes get a short casual note (per `12-application-answers.md` §5.6).
+- **First cold message:** 60 to 90 words.
+- **First reply to inbound outreach:** tells no work story. Answer what they asked, share where your
+  resume or work is if asked, and state the next step. Stories wait until they ask.
+- **Resume bullets:** one thing per line, mixed natural lengths, plain verbs. Whether lines are first
+  person or implied-subject is your call (see `config.py` `RESUME_ALLOW_FIRST_PERSON`).
 
 ## Your own voice samples (YOU FILL THIS IN)
 
@@ -175,8 +170,7 @@ wrote and sent, the ones that sound most like you. Lightly redact anything priva
 each saying why it's a good example, or what you'd change.
 
 Also list 5 to 10 real specifics only you have: a phrase you actually use, an opinion you've argued
-out loud, a pet peeve about your field. Writing that could describe anyone is the main tell that a
-machine wrote it, and the fix isn't better adjectives, it's a real detail only you have.
+out loud, a pet peeve about your field.
 
 Keep adding over time. When you edit an agent's draft before sending, paste your edited version here
 too: the difference between the draft and what you sent is the best voice lesson there is.
@@ -191,26 +185,24 @@ too: the difference between the draft and what you sent is the best voice lesson
 - [A real, specific detail, opinion, or phrase]
 - [Another one]
 
-## A reference letter (optional; YOU FILL THIS IN)
+## Your own typed model answers (optional; YOU FILL THIS IN)
 
 <!--
-Optional. If you have one cover letter you wrote or approved that sounds exactly like you, paste it
-between the two marker lines below, and leave the marker lines in place. Empty is fine and changes
-nothing. Once it's there: reviewers read it as your voice, `scripts/slop_check.py` stops flagging any
-shape your own letter uses, and it tells a new letter when eight or more words in a row were copied
-from this one. The voice carries over; the sentences never do. Only you change it.
+Optional. Paste 1 to 3 answers or short letters that YOU typed yourself (never agent-written text,
+even if you approved it earlier). Empty is fine and changes nothing. Leave the marker lines in
+place if you use them. Only you change this section.
 -->
 
-<!-- reference-letter:start -->
-<!-- reference-letter:end -->
+<!-- typed-models:start -->
+<!-- typed-models:end -->
 
 ## Your own rules on top (YOU FILL THIS IN)
 
 <!--
 Any voice rule of your own that the general principles don't cover: your sign-off, first person or
-not on the résumé, how you introduce yourself and your role, a word you overuse, how long a cold
-message may be, a company or past employer you never name in public copy. Each one gets a date and,
-if it came from editing a real draft, the line that prompted it. Append, don't rewrite.
+not on the resume, how you introduce yourself and your role, a word you overuse, how long a cold
+message may be, a company or past employer you never name in public copy, a profile privacy rule,
+or whether you avoid dates in prose. Append each rule with a date; do not rewrite earlier ones.
 
 Example shape: "- 2026-01-15: Sign off 'Thanks,' then first name. Never 'Best regards'."
 -->
@@ -238,34 +230,25 @@ Examples (not active):
 
 ## How a piece of writing gets made
 
-1. Read the job post and the company's live site today; store what you use in the dossier's
-   `sources/` with its date (CLAUDE.md §0.1).
-2. Pick one or two entries from `18-in-your-own-words.md` that fit what they do, and the facts that
-   go with them. If nothing fits, plan a shorter piece.
-3. Write it in your voice, the way you'd say it on a call, using the sections above.
-4. Read it out loud as yourself and fix what doesn't sound like you.
-5. **A fresh reviewer reads it**: a reviewer agent that sees only this file, your voice samples and
-   reference letter, your file 18, the draft and the facts it cites, and nothing of the conversation
-   that produced it. It marks every sentence that sounds machine-made, over-confident, salesy, unclear
-   or untrue. Fix those by saying the real thing plainer or cutting it, never by adding qualifiers,
-   and review once more if anything changed.
-6. `python3 scripts/voice_check.py --sendable <file>` checks only the hard facts and named phrases
-   (dashes, the over-confidence phrases above, filler questions, a work-authorization mention nobody
-   asked for, and your never-say list). Passing it says nothing about whether the voice is right; only
-   steps 4 and 5 can.
-7. `python3 scripts/slop_check.py <dossier>` (or `--text`, or `--letter`) points at sentence shapes
-   that often read as machine-made. Only two shapes can hold a piece back: handing the employer's
-   posting back as your reason, and claiming their way of working is already yours. Everything else
-   is a "second look": read that sentence again, and if it's true and it's how you'd say it, leave
-   it. Never reword a sentence just to get past the script. Across a batch, `--batch` lists phrases
-   three or more letters share.
+1. Read the job post and the company's live site; store what you use in the dossier's `sources/`
+   with its date (CLAUDE.md §0.1).
+2. The writer writes once from `knowledge-base/00-facts.md`, `17-writing.md`, `18-in-your-own-words.md`
+   and the dossier's facts.
+3. Run `python3 scripts/fill_ready.py gates <dossier> --writing` once (or
+   `python3 scripts/voice_check.py --sendable <file>` when checking one file). There is no voice
+   judge and no rewrite loop.
+4. Fix only a wrong fact or a hard-ban phrase (`voice_check.py` checks em-dashes, over-confidence
+   phrases, unasked work-authorization mentions, and your never-say list).
+5. On form fill, the form-filler types the writer's text word for word.
+6. Rewrites start from the facts, never from old lines (`scripts/rewrite_check.py` measures whether
+   a rewrite kept old lines). Before rewriting more than 3 unsent pieces, show 2 samples first. Test
+   any new writing rule on real postings before bulk rewrites.
 
 ## Facts that stay true no matter the voice (owned elsewhere; read them, don't restate them)
 
-- **The Grounding Law (CLAUDE.md §0.1):** every fact about you comes from
-  `knowledge-base/` or from you; every fact about anyone else comes from a stored source in the
-  dossier's `sources/`.
-- **Your work:** `knowledge-base/07-master-resume.md` and `knowledge-base/04-experience-detail.md`.
+- **The Grounding Law (CLAUDE.md §0.1):** every fact about you comes from `knowledge-base/` or from
+  you; every fact about anyone else comes from a stored source in the dossier's `sources/`.
+- **Your work and numbers:** `knowledge-base/00-facts.md` and `knowledge-base/04-experience-detail.md`.
 - **Work authorization:** mentioned only where a form or a person asks
   (`knowledge-base/02-work-authorization.md`); the answers are in
   `knowledge-base/12-application-answers.md`.
@@ -274,9 +257,8 @@ Examples (not active):
 
 ## Related
 
-- `knowledge-base/03-career-narrative.md`: your story, credo and origin anecdote, the raw material
-  this file's voice draws on
-- `knowledge-base/18-in-your-own-words.md`: your real stories, reasons and opinions
+- `knowledge-base/03-career-narrative.md`: your story, credo and origin note
+- `knowledge-base/18-in-your-own-words.md`: your real choices, stories, opinions and reasons
 - `knowledge-base/11-preferences-and-conventions.md`: every other preference, plus the decision log
-- `scripts/voice_check.py`: the hard-fact and never-say check described in step 6
-- `scripts/slop_check.py`: the sentence-shape check described in step 7
+- `scripts/voice_check.py`: the hard-fact and never-say floor check
+- `scripts/rewrite_check.py`: checks whether a rewrite actually started fresh from facts

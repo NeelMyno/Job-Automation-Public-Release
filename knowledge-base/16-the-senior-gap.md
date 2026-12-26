@@ -151,7 +151,7 @@ leverage, cheapest and highest-impact first. A rough shape to start from:
 
 ## Related
 
-- `07-master-resume.md`: where your real years and roles are the canonical source of truth
+- `00-facts.md`: where your real years and roles are the canonical source of truth
 - `13-strengths-and-market-position.md`: the adversarial self-audit this file's questions overlap
   with
 - `14-positioning-and-visibility.md`: what to do with the gap once you've measured it

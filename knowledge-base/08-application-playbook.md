@@ -1,7 +1,7 @@
 # Application Playbook: the tailoring methodology
 
 This file is different from the rest of the knowledge base: it ships **filled in**, not blank. It's
-the *logic* that acts on your facts (in `07-master-resume.md` and elsewhere), not a fact file itself.
+the *logic* that acts on your facts (in `00-facts.md` and elsewhere), not a fact file itself.
 Read it, don't skip it: it's what actually makes tailoring happen instead of just having data lying
 around. Edit it freely once you've used it a few times and have your own opinions.
 
@@ -24,9 +24,8 @@ around. Edit it freely once you've used it a few times and have your own opinion
 
 ## The four tailoring dials
 
-You have a **fixed reservoir** of real experience (in `04-experience-detail.md`,
-`06-projects-portfolio.md`, `05-skills-competencies.md`) and exactly **four dials** to turn per
-application: only select and reframe what's real:
+You have a **fixed reservoir** of real experience (in `00-facts.md` and `04-experience-detail.md`)
+and exactly **four dials** to turn per application: only select and reframe what's real:
 
 1. **Emphasis**: which 3-4 bullets, out of everything true, lead the page for this specific JD.
 2. **Vocabulary**: borrowing the JD's own terms for work you genuinely did (not padding with terms
@@ -37,20 +36,17 @@ application: only select and reframe what's real:
 
 ## Cover-letter methodology
 
-A five-step shape, each step doing one job:
-
-1. **JD-matched open.** The first sentence should make it obvious you read *this* posting, not a
-   generic one; reference something specific from it.
-2. **An earned opinion.** One sentence that shows you've actually thought about their product/space,
-   not just that you want a job.
-3. **1-2 real builds**, mapped directly to what the JD is actually asking for.
-4. **A live artifact link**, if you have one relevant to the role.
-5. **A close** that names the action you want (an interview, a conversation) without begging for it.
+Write a cover letter only when the application can carry one (`Cover slot:` is not `none`; see
+`.claude/rules/application-protocol.md`). Do not follow a fixed multi-step mould across letters:
+structure, tone, and length are owned by `knowledge-base/17-writing.md`, built fresh from the
+posting and your own words in `knowledge-base/18-in-your-own-words.md`.
 
 **Honesty wall:** no work-authorization claims in the letter body, ever; that belongs on the form,
-not in prose (`CLAUDE.md` §14 rule 2). **Voice:** owned by `knowledge-base/17-writing.md`; a fresh reviewer reads
-every draft aloud against it before it ships (`scripts/voice_check.py` only checks hard facts). **Deliverable:** `applications/<company>-<role>/cover-letter/cover-note.md` →
-rendered to `cover-letter.html` → rendered to the PDF.
+not in prose (`CLAUDE.md` §14 rule 2). **Voice:** owned by `knowledge-base/17-writing.md`;
+`scripts/voice_check.py` checks hard facts and named phrases only (floor check, not a style judge),
+and one honesty review checks claims against your records before anything ships. **Deliverable:**
+`applications/<company>-<role>/cover-letter/cover-note.md` -> rendered to `cover-letter.html` →
+rendered to the PDF.
 
 ## JD scanner: five checks before you tailor anything
 
@@ -91,6 +87,6 @@ have to remember to check for manually. -->
 
 ## Related
 
-- `knowledge-base/07-master-resume.md`: what gets tailored
+- `knowledge-base/00-facts.md` and `resume/resume.html`: the facts and the wording that get tailored
 - `knowledge-base/09-current-search.md`: the live context this methodology is currently applied to
-- `.claude/workflows/application-review.js`: the five-pass review that checks the result
+- `.claude/workflows/application-review.js`: the honesty review that checks the result

@@ -216,9 +216,13 @@ def build(repo: Path = REPO, today: date | None = None, q=None) -> list:
         if st == "lead":
             p = _iso(R.s(r.get("posted")))
             if p:
-                a = _age(p, today)
+                # a posting found late is not a decision left waiting: count from the day the crawler found it
+                found = re.search(r"\bFound by .{1,80}? on (\d{4}-\d{2}-\d{2})", R.s(r.get("notes")))
+                since = max(p, (found and _iso(found.group(1))) or p)
+                a = _age(since, today)
                 if a > N_LEAD:
-                    C["lead-stale"].items.append(Item(f"{co}: {role}", f"posted {p.isoformat()}", a))
+                    C["lead-stale"].items.append(Item(f"{co}: {role}", f"posted {p.isoformat()}"
+                                                      + (f", found {since.isoformat()}" if since != p else ""), a))
             else:
                 C["lead-undated"].items.append(Item(f"{co}: {role}", "posted unknown", None))
     # @OWED and live interviews (owner: commitments.py)
@@ -230,7 +234,8 @@ def build(repo: Path = REPO, today: date | None = None, q=None) -> list:
     for co in res.missing_interviews:
         C["interview-untracked"].items.append(Item(co, "status interview/offer, no @OWED", None))
     # people (the derived outreach queue)
-    for nm, co, since, days, what, _rank in q.owed_reply:
+    owed_rows = q.owed_now() if hasattr(q, "owed_now") else q.owed_reply
+    for nm, co, since, days, what, _rank in owed_rows:
         C["owed-reply"].items.append(Item(f"{nm} ({co})", f"since {since}: {what[:100]}", days))
     for nm, co, last, days in q.followup_due:
         C["nudge-due"].items.append(Item(f"{nm} ({co})", f"last touch {last}", days))
@@ -258,9 +263,9 @@ def build(repo: Path = REPO, today: date | None = None, q=None) -> list:
     if REFILL_DAY and ip.is_file():
         rows = re.findall(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(?:\*\*)?(\d+|unknown)(?:\*\*)?\s*\|", ip.read_text(errors="replace"), re.M)
         if rows:
-            last = date.fromisoformat(rows[-1][0])
+            last = _iso(rows[-1][0])
             refill = _last_refill(today, int(REFILL_DAY))
-            if last < refill:
+            if last and last < refill:
                 C["inmail-stale"].items.append(Item(f"balance {rows[-1][1]} as of {rows[-1][0]}", f"refill {refill.isoformat()} has no row",
                                                     _age(last, today)))
     return [c.sort() for c in C.values()]
@@ -364,6 +369,7 @@ def selftest() -> int:
                     + app("Acme", applied=d(72), nxt="waiting")
                     + app("Globex", applied=f"on or before {d(41)}")
                     + app("Fresh", applied=d(6))
+                    + app("LateFind", st="lead", posted=d(44)).replace(' next:', f' notes:"Found by Lever on {d(3)} (posted {d(44)}).", next:')
                     + app("Owedco", applied=d(66), nxt=f"@OWED[them|{d(1)}|recruiter call]")
                     + app("Initech", st="interview", applied=d(20),
                           nxt=f"Clinic will email a take-home exercise @OWED[them|{d(-3)}|clinic: confirm the panel slot]")
@@ -439,6 +445,7 @@ def selftest() -> int:
             check("a ghosted row is dead for the cold classes",
                   not any("GhostCo" in n for v in names.values() for n in v))
             check("lead-stale: a lead posted 44 days ago", has("lead-stale", "OldLead"))
+            check("lead-stale: an old posting the crawler found 3 days ago is not cold yet", not has("lead-stale", "LateFind"))
             check("lead-undated: a lead with posted unknown", has("lead-undated", "Undatedco"))
             check("owed-undated: an @OWED dated '?'", has("owed-undated", "Undatedco"))
             check("owed-overdue: a chase date in the past", has("owed-overdue", "Northwind"))
@@ -450,6 +457,34 @@ def selftest() -> int:
             qq = oq.build(r, today=today)
             check("a dossier's roster is read through its folder (Ann Alpha is in the queue)",
                   "Ann Alpha" in [x[0] for x in qq.ready + qq.needs_draft])
+
+            class _StubOwedNow:
+                def __init__(self, base):
+                    self._base = base
+                    self.owed_reply = list(base.owed_reply) + [("Future Person", "Acme", d(-5), -5, "send later", 0)]
+                    self.followup_due = base.followup_due
+                    self.fire_on_accept = base.fire_on_accept
+                    self.untagged_reply = base.untagged_reply
+                    self.unmatched = base.unmatched
+
+                def owed_now(self):
+                    return list(self._base.owed_reply)
+
+            cl_now = {c.key: c for c in build(r, today, q=_StubOwedNow(qq))}
+            check("owed-reply uses q.owed_now() when present (future-dated fu=me excluded)",
+                  not any("Future Person" in i.name for i in cl_now["owed-reply"].items)
+                  and any("Jordan Rivera" in i.name for i in cl_now["owed-reply"].items))
+            class _StubReplyOnly:
+                def __init__(self, base):
+                    self.owed_reply = [("Fallback Person", "Globex", d(3), 3, "reply", 0)]
+                    self.followup_due = base.followup_due
+                    self.fire_on_accept = base.fire_on_accept
+                    self.untagged_reply = base.untagged_reply
+                    self.unmatched = base.unmatched
+
+            cl_fb = {c.key: c for c in build(r, today, q=_StubReplyOnly(qq))}
+            check("owed-reply falls back to q.owed_reply when owed_now() is absent",
+                  any("Fallback Person" in i.name for i in cl_fb["owed-reply"].items))
             lines = session_lines(list(cl.values()))
             check("the session block names items, never a bare count",
                   all(re.search(r"\(\d+\): \S", ln) for ln in lines if ln.startswith("     * ")))

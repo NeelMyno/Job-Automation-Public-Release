@@ -18,19 +18,31 @@
 # Adding a board by hand: open the company's careers page and read the URL.
 #   boards.greenhouse.io/<slug> or job-boards.greenhouse.io/<slug>  -> ats: greenhouse
 #   jobs.lever.co/<slug>                     -> ats: lever
+#   jobs.eu.lever.co/<slug>                  -> ats: lever, slug: "eu/<slug>"
 #   jobs.ashbyhq.com/<slug>                  -> ats: ashby
 #   jobs.smartrecruiters.com/<slug>          -> ats: smartrecruiters   (slug is case-sensitive)
 #   apply.workable.com/<slug>                -> ats: workable
+#   <slug>.bamboohr.com/careers              -> ats: bamboohr
+#   ats.rippling.com/<slug>                  -> ats: rippling
+#   jobs.gem.com/<slug>                      -> ats: gem
+#   <slug>.recruitee.com                     -> ats: recruitee
+#   <slug>.breezy.hr                         -> ats: breezy
+#   <slug>.pinpointhq.com                    -> ats: pinpoint
+#   jobs.polymer.co/<slug>                   -> ats: polymer
 #   <tenant>.<host>.myworkdayjobs.com/<site> -> ats: workday, slug = "tenant/host/site"
 #     e.g. acme.wd5.myworkdayjobs.com/External_Careers -> slug: "acme/wd5/External_Careers"
+#   Enterprise portals (added via `discover.py --urls -` only, never swept or guessed):
+#     <host>/careers/job/<id>?domain=<dom>   -> ats: eightfold, slug: "<host>|<domain>"
+#     <host>/hcmUI/CandidateExperience/.../sites/<site>/job/<id> -> ats: oracle, slug: "<host>|<site>"
+#     <host>/us/en/job/<id>                  -> ats: phenom, slug: "<host>"
 #   e.g.  - {company: "Acme", ats: greenhouse, slug: "acme"}
 # Or paste the URL into `discover.py --urls -`, which works the slug out and checks it for you.
 # A wrong slug is harmless: the crawler skips it and lists it under `errors` in its JSON output.
 #
-# Each Greenhouse/Lever/Ashby/SmartRecruiters/Workable board returns a company's ENTIRE job board;
-# filters.yaml decides which postings match what you're looking for. Workday is the exception: its
-# API has no "list everything" mode, so it's queried with your filters.yaml `include_titles`
-# directly (see crawl.py's from_workday).
+# Greenhouse/Lever/Ashby/SmartRecruiters/Workable/BambooHR/Rippling/Gem/Recruitee/Breezy/Pinpoint/
+# Polymer return a company's whole job board; filters.yaml decides which postings match. Workday,
+# Eightfold, Oracle and Phenom have no "list everything" mode, so they are queried with your own
+# filters.yaml `include_titles` directly.
 #
 # Note: Workday/iCIMS-style enterprise ATSes commonly put the APPLICATION form behind a login for
 # that company's careers site. This crawler only reads the public job list; finding a posting

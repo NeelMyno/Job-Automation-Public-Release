@@ -1,18 +1,23 @@
 ---
 name: application-review
-description: Run the mandatory five-lens review of a tailored resume and cover letter before employer handoff. Use during $wave stage 6 or whenever an application package needs its required independent review.
+description: Review a tailored application at stage 6 of /wave or check a changed master résumé. Use for a full master review when the user requests one.
 ---
 
 # Application review
 
-Read [the canonical five-pass workflow](../../../.claude/workflows/application-review.js) completely, and [the application protocol](../../../.claude/rules/application-protocol.md) §13.1 and §13.2 if they are not already in context. The JavaScript is the single owner of the common brief, five lenses, finding schema, truth dial, and final summary requirements.
+Read `.claude/workflows/application-review.js` and `.claude/rules/application-protocol.md` §13.1 and §13.2. Use the workflow's briefs, finding schema and summary requirements. In Codex or Claude Code without the Workflow tool, carry out the following steps in order.
 
-Translate its orchestration to Codex without changing its review logic:
+## Master résumé
 
-1. Resolve `company`, `role`, `jdPath`, `resumeHtml`, `resumePdf`, `coverPath`, and repository root from the active dossier. Stop if a required artifact is missing. `knowledge-base/18-in-your-own-words.md` and the reference letter in `knowledge-base/17-writing.md` are optional: blank is normal and never a reason to stop.
-2. Spawn five distinct read-only reviewers, one per `LENSES` entry, honoring each lens's `model` and `effort` where the host can set them (otherwise the closest available tier: lighter for the checklist lenses, strongest for the red-team, honesty and final summary passes). Each reviewer receives the canonical `COMMON` brief plus only its own lens and returns the `FINDING_SCHEMA` JSON. Never let a reviewer edit files or cover another lens.
-3. Respect the host's concurrency limit. If five cannot run together, run independent batches, preserving five distinct reviewers and lens isolation. This skill explicitly authorizes the review subagents when invoked.
-4. The main agent deduplicates, resolves contradictions, preserves every AMBER item verbatim, and produces the canonical final summary. Two agents agreeing is prioritization signal, never proof; verify load-bearing claims against the named source and rendered artifact yourself.
-5. Integrate approved fixes, rerun the relevant gates, inspect the rendered PDF, and write the review record in the dossier's existing `review-passes.md` shape.
+1. Resolve the repository root, `resume/resume.html` and the master PDF. Use the supplied `resumePdf` or the single PDF in `resume/`. Ask which file to use if several fit.
+2. For `mode: "master"`, compare the HTML with the version at the last commit of `resume/master-review.md`. Check changed lines against their sources. If there is no prior review, check the whole file as the first baseline. Run `python3 scripts/resume_gate.py <resumePdf>`.
+3. For `mode: "master", full: true`, use the `common` brief and each of the three `MLENSES` briefs separately. Check the first impression, hiring-system readability and the evidence for every line. Use `python3 scripts/canon.py --list` for the current registry.
+4. Write the dated result in `resume/master-review.md`, using `## Changed-lines check` for the default mode. Record `master sha256:` for the HTML actually reviewed. Bring required fixes to the user and keep optional observations in the record.
 
-Do not silently decide an AMBER item or propose either RED category.
+## Dossier
+
+1. Resolve `repoRoot`, `company`, `role`, `dossier`, the posting, résumé HTML and PDF, and the cover files and `meta` where applicable. Check the recorded cover slot. A blank `knowledge-base/18-in-your-own-words.md` or missing reference letter in `knowledge-base/17-writing.md` is fine. Identify missing required material before starting.
+2. Give one read-only reviewer `COMMON` and `HONESTY.brief`. Use `.claude/agents/dossier-reviewer.md` for the role. Run `python3 scripts/writer_packet.py applications/<slug> --mode review` and read all parts together. Check the master diff, tailoring trace, source files and rendered text. Run `python3 scripts/fill_ready.py resume-current applications/<slug>`, `python3 scripts/verify_claims.py applications/<slug>` and `python3 scripts/resume_gate.py applications/<slug>`.
+3. Return `FINDING_SCHEMA` JSON once. Give each finding and reach item a `surface` of `prose`, `resume` or `structure` and an exact location. Preserve the evidence and proposed wording. If collaboration agents are unavailable, perform the read-only review yourself and finish the findings before editing.
+4. Apply §13.1 using `.claude/agents/writer.md` for the combined prose corrections and `.claude/agents/dossier-writer.md` for résumé and structure corrections. In a single-agent session, carry out those roles in that order. Update the sources, render changed files and run `python3 scripts/fill_ready.py gates applications/<slug> --writing` during the work.
+5. Put the dated `## §13.1 review` entry at the top of `resume/review-passes.md` in the dossier. Use the configured local time, include `Open for you` and record `résumé sha256:` for the reviewed HTML. Check the actual fixes in the rendered files and require exit 0 from `python3 scripts/fill_ready.py gates applications/<slug>`. Return the findings, corrections, open decisions and gate output to the caller.

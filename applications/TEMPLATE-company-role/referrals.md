@@ -25,7 +25,7 @@ Hi [Name],
 
 [paragraph 1: an observation about THEIR own work, first, sourced in sources/]
 
-[paragraph 2: your matching real work; the give = a link to your own work (site, repo, profile, or portfolio)]
+[paragraph 2: your matching real work; the give = something specific you can offer them, or a link to your own work if you have one]
 
 [the ask: always present, reshaped for a decision-node if they directly own this hire]
 

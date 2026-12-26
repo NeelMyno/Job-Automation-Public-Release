@@ -17,17 +17,19 @@ when that file exists, otherwise this computer's local time.
 Run:  python3 config_files.py --selftest
 """
 import importlib.util
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 # Every setting in filters.yaml that holds a list.
 FILTER_LIST_KEYS = ("include_titles", "include_keywords", "exclude_patterns", "flag_patterns",
-                    "exclude_companies", "home_metros", "us_markers", "location_block")
+                    "exclude_companies", "home_metros", "us_markers", "location_block",
+                    "generic_titles", "generic_title_blockers", "include_title_regex")
 # Every setting in filters.yaml that is true or false.
 FILTER_BOOL_KEYS = ("require_us", "remote_ok")
 # Every setting in sources.yaml that holds a number, and every one that holds text.
-SOURCE_NUMBER_KEYS = ("max_queries", "count", "pages", "min_interval_minutes")
+SOURCE_NUMBER_KEYS = ("max_queries", "count", "pages", "max_pages", "min_interval_minutes")
 SOURCE_TEXT_KEYS = ("country", "geo", "category", "location", "level", "feed_url")
 # Larger than any real setting, and small enough that date arithmetic on it can't overflow.
 MAX_NUMBER = 10_000_000
@@ -115,6 +117,13 @@ def listify(F):
             raise ConfigError(f"filters.yaml: {k} must be true or false, like {k}: true.")
     if isinstance(F.get("onsite_ok"), (list, tuple, dict)):
         raise ConfigError("filters.yaml: onsite_ok must be one of anywhere, home_metros, none.")
+    for pat in F["include_title_regex"]:
+        if not isinstance(pat, str):
+            raise ConfigError("filters.yaml: every entry under include_title_regex must be plain text.")
+        try:
+            re.compile(pat)
+        except re.error as e:
+            raise ConfigError(f"filters.yaml: include_title_regex {pat!r} is not a valid pattern ({e}).") from e
     return F
 
 
@@ -199,6 +208,16 @@ def _selftest():
         except ConfigError as e:
             assert str(e).startswith("filters.yaml: ") and key in str(e) and "Error" not in str(e), e
     assert listify({"onsite_ok": "none"})["onsite_ok"] == "none"
+    # optional title regex and generic blocker lists
+    opt = listify({"include_title_regex": r"^Staff Nurse\b", "generic_titles": "architect",
+                   "generic_title_blockers": None})
+    assert opt["include_title_regex"] == [r"^Staff Nurse\b"]
+    assert opt["generic_titles"] == ["architect"] and opt["generic_title_blockers"] == []
+    try:
+        listify({"include_title_regex": ["[unclosed"]})
+        raise AssertionError("invalid regex must be refused")
+    except ConfigError as e:
+        assert "include_title_regex" in str(e) and "not a valid pattern" in str(e), e
     # the lookback window: only a real positive number passes, and --hours replaces the file's value
     assert lookback_hours(72) == 72 and lookback_hours(1.5) == 1.5 and lookback_hours(None, 24) == 24
     for bad in (None, "soon", "72", -5, 0, True, [72], {"a": 1}, float("inf"), float("nan"), 1e300, 10**30):

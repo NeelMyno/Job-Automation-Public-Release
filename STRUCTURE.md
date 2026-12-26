@@ -1,115 +1,128 @@
-# STRUCTURE: how this repo stays organized (the organization law)
+# STRUCTURE: how this repo stays organized
 
-**Read this before you create a file or a folder.** It is the law for humans and for agents. If a
-file has no obvious home below, it is not dropped in a folder root; find its home, or ask.
-
----
+**Read this before creating or moving a file or folder.** This file owns the folder map, naming and placement for people and agents. If a file has no clear home, find the closest match below or ask before creating a new location.
 
 ## Top-level map
 
-| Folder | What it holds | Touched |
+| Location | What belongs there | When it changes |
 |---|---|---|
-| `.codex/` | Codex repository config, lifecycle hooks, and command policy. `CLAUDE.md` remains the instruction owner. | when agent infrastructure changes |
-| `.agents/skills/` | Thin Codex workflow adapters. Canonical application/outreach workflow content stays in `.claude/`. | when a workflow is added or its tool mapping changes |
-| `.claude/` | Claude Code wiring: `commands/` (`/setup`, `/wave`, `/outreach`), `rules/` (`application-protocol.md` = CLAUDE.md §13-§14, `records-format.md` = the shape of every record row), `workflows/` (the five-pass review), `settings.json` (the hooks). | when a workflow or rule changes |
-| `knowledge-base/` | Canonical facts about **you**: the distilled, trustworthy layer. Read before any career task. Ships empty. | every session |
-| `ops/` | This repo's system of record: `STATE.md` (live status, gitignored), `HANDOFF.md` (session-resume digest, read first when resuming), `log/activity.md` (append-only), `decisions/` (immutable ADRs), `briefs/` `reports/` `notes/`. | every session |
-| `applications/` | **Active** per-job dossiers: one folder per job, `<company>-<role>/`. Copy `TEMPLATE-company-role/` to start one. | constantly |
-| `resume/` | The current résumé: `resume.html` (source) → the built PDF, `fonts/`. | per application |
-| `pipeline/` | Engine output + live SSOT: `tracker.html` (the whole picture of your search), `sent-ledger.md`, `inmail-ledger.md`, `job-feed.md`, `job-crawler/` (crawl, discover, sources). | when crawling |
-| `scripts/` | Repo tooling: the gates (`verify_claims.py` is the grounding gate, §0.1 of `CLAUDE.md`), the session hooks, `account_guard.py` (§0.2), `doctor.py` (the health check), `config.py` (your optional settings, the one place your own values live), `ghost.py` (marks silent companies ghosted), `commit_guard.py` (record gates at commit time), `why_check.py`, `work_history_check.py` and `slop_check.py` (form answers and letters), `render_cover.py` (cover letter PDF), `open_tab_sweep.py` (labels open form tabs), and `form_blanks.js`, `form_persist.js`, `form_answers.js` (read a live form through the browser tool). | rarely |
-| `docs/` | This document set: design notes for anything the repo renders (e.g. the tracker dashboard). | rarely |
-| root files | `CLAUDE.md` (operating manual, read first), `SETUP.md` (onboarding by hand; `/setup` does it for you), `README.md` (human overview), `STRUCTURE.md` (this), `.mcp.json` (the browser tool form filling uses; no keys, shared with everyone, so personal servers never go in it). | n/a |
+| `.codex/` | Codex project configuration, hooks and command rules. `CLAUDE.md` owns the repository instructions. | When the Codex setup changes |
+| `.agents/skills/` | Codex instructions for using the workflows in `.claude/`. Each skill points to its owner. | When a workflow or tool mapping changes |
+| `.claude/` | `commands/` holds `/setup`, `/wave` and `/outreach`. `rules/` holds the application protocol and record formats. `workflows/` holds the dossier build and honesty review. `agents/` holds the project briefs. `settings.json` connects the hooks. `outreach-handover-format.md` owns the outreach layout. | When an instruction, workflow or hook changes |
+| `knowledge-base/` | The user's facts, answers, preferences and supporting material. Start with `INDEX.md`. The personal entries ship empty. | When the user supplies or changes information |
+| `ops/` | `INDEX.md` explains the session record. `STATE.md` is the local working state. `HANDOFF.md` is the resume point. `log/activity.md` is the short chronological log. `decisions/`, `briefs/`, `reports/` and `notes/` hold numbered records. `DEBT.md` tracks open work. | Each working session |
+| `applications/` | One dossier per job. `TEMPLATE-company-role/` is the starting copy. `EXAMPLE-fixture-selftest/` is sample data for checks. | When preparing or updating a job |
+| `resume/` | The master `resume.html`, its rendered PDF, `fonts/`, the build guide in `README.md` and `master-review.md` when a master review is recorded. | When the master changes |
+| `projects/` | `CLAIMS-MANIFEST.md` indexes the evidence behind claims about work. Use the fact IDs from the knowledge base. | When evidence changes |
+| `pipeline/` | `tracker.html` holds the search and contacts. `sent-ledger.md` and `inmail-ledger.md` hold send history and credit records. `job-crawler/` holds discovery, search, filters and source settings. | During search, follow-up and submission |
+| `scripts/` | The tools for setup, checking, writing, rendering, filling forms and keeping records. See the guide below. | When the tools change or the user adjusts settings |
+| `docs/` | `architecture.svg` shows how the parts fit together. `DESIGN.md` describes the tracker and other rendered output. | When the diagram or visual system changes |
+| Root files | `README.md` introduces the repo. `SETUP.md` explains installation and setup. `CLAUDE.md` is the operating manual. `STRUCTURE.md` is this map. `.mcp.json` configures the shared browser tool. `.gitignore` lists local and generated files. | When the repo instructions or shared setup change |
 
-> **Gitignored / transient: real on disk but deliberately not tracked, so not mapped above:**
-> `.claude/tmp/` (session scratch), `ops/STATE.md` (live working file), `pipeline/job-crawler/cache/`
-> (crawler and discovery cache), `pipeline/outreach-bundle-*.md` (generated), and anything you add to
-> `.gitignore` for your own personal working files.
+**Local and generated files.** Git ignores `.claude/tmp/`, `ops/STATE.md`, `pipeline/job-crawler/cache/`, `pipeline/job-feed.md` and `pipeline/outreach-bundle-*.md`. A fresh copy may lack these until the first run. Keep personal browser servers and credentials out of the shared `.mcp.json`.
 
----
+### Which tool handles what?
 
-## The naming rule (one rule, two earned exceptions)
+All the paths in this table are under `scripts/`. Run Python commands from the repo root. The opening comment in each file gives its usage.
 
-**Folders and files are kebab-case, semantic, and carry no number prefix.**
-`acme-staff-engineer/`, `company-research.md`. No spaces, no `Title Case`, no vague names, no emoji
-in names.
-
-The two exceptions, because each earns its scheme:
-
-1. **`knowledge-base/`** keeps its `NN-name.md` numbering: it is a *reading order* (01 identity → 02
-   work-auth → …), not an arbitrary bucket. Documented in `knowledge-base/INDEX.md`. Its numbering is
-   also load-bearing: `12-application-answers.md`'s internal `§`-sections are read by exact number
-   from several scripts; see that file's own header before renumbering it.
-2. **`ops/`** keeps its `NNNN-slug.md` sequence per subfolder: a chronological record.
-
----
-
-## Where does X go? (decision table)
-
-| You have… | It goes in… |
+| Work | Files |
 |---|---|
-| A durable fact about you (role, date, metric, work-auth, positioning) | the right `knowledge-base/NN-*.md` (+ update its INDEX line) |
-| A decision that is now locked | a new ADR in `ops/decisions/` (append-only) + one line in `ops/decisions/INDEX.md` |
-| A research dossier, probe, or thinking note | `ops/notes/NNNN-slug.md` |
-| A session status update | overwrite `ops/STATE.md`; append ≤5 lines to `ops/log/activity.md` |
-| Anything about ONE specific job (JD, tailored résumé, research, referrals, correspondence) | `applications/<company>-<role>/` |
-| Crawler output, the tracker, the send ledgers | `pipeline/` |
-| A job board or job source you want searched | `pipeline/job-crawler/boards.yaml` or `sources.yaml` (the agent adds them with `discover.py`) |
-| A preference or convention you stated | `knowledge-base/11-preferences-and-conventions.md` |
-| How you write, a voice sample, a phrase you never use | `knowledge-base/17-writing.md` |
-| A story, opinion or reason of yours, in your own words | `knowledge-base/18-in-your-own-words.md` |
-| A temp / scratch / probe file | the session scratchpad, NOT the repo. If it must live here, use **`.claude/tmp/`**, the gitignored path. |
-| Codex project configuration, hooks, or command policy | `.codex/`, tracked; keep transient state outside the repo |
-| A Codex adapter for an existing workflow | `.agents/skills/<skill-name>/SKILL.md`: point to the canonical owner instead of copying it |
+| Check setup and set preferences | `doctor.py` reports what needs attention. `config.py` holds optional settings, including the time zone. |
+| Build a dossier | `scaffold.py` creates the JD map and tailoring record. `writer_packet.py` gathers the reading for a writer or reviewer and reports story history. |
+| Check the source material | `verify_claims.py` checks claims and evidence. `canon.py` tracks retired claims. `injection_scan.py` flags instructions aimed at the agent inside material it reads. |
+| Check the résumé and letter | `resume_gate.py` checks the rendered résumé. `render_cover.py` builds a cover or a numbered answer PDF. `voice_check.py` checks hard facts and prohibited phrases. `rewrite_check.py` measures changes against an earlier commit. |
+| Check the application | `fill_ready.py` owns `pre`, `gates`, `handover`, `report` and `restamp`. It uses `ats_routing.json` for form routing and `form_blanks.js` for the live read-back. `visa_gate.py` checks work-authorization answers. `seniority_gate.py` checks experience requirements. `forward_only.py` identifies which newer structural checks apply to a dossier. |
+| Keep the tracker accurate | `records.py` reads the records. `records_check.py` checks their shape. `tracker_check.py` checks the tracker script. `tracker_sync.py` reconciles postings and dossiers. `comp_parse.py` reads pay and posting dates. |
+| Find work that needs attention | `commitments.py` checks next steps. `cold.py` lists aging items. `ghost.py` handles silent companies. `throughput.py` looks for stalled applications. `adr_debt.py` finds unresolved work from decisions. |
+| Prepare outreach | `outreach_queue.py` derives the queue. `outreach_format.py` checks each handover. `outreach_bundle.py` builds the copy files. `batch_voice_check.py` supplies the message reader used by other scripts. |
+| Handle files outside the repo | `file_inbox.py` lists likely files or files a named item on request. See `CLAUDE.md` §7 before moving anything. |
+| Run the safeguards | `hooks.py` handles session checks. `codex_hook_adapter.py` translates Codex calls. `account_guard.py` protects accounts. `commit_guard.py` checks commits and guards against autostash. `check_law.py` checks instruction ownership and references. |
 
----
+### Project agents and workflows
+
+The briefs in `.claude/agents/` are `dossier-worker.md` for research and diagnosis, `dossier-writer.md` for the map and résumé, `writer.md` for sendable text, `dossier-reviewer.md` for honesty review and `form-filler.md` for the browser.
+
+`.claude/workflows/dossier-build.js` coordinates the build. `.claude/workflows/application-review.js` coordinates review. The command files in `.claude/commands/` own the sequence. For Codex or Claude Code without the Workflow tool, follow the same steps by hand in `CLAUDE.md` §13 and §14.
+
+## The naming rule
+
+Use short, descriptive, lowercase names with hyphens for new folders and files. For example, `company-research.md` tells the next reader what to expect. Avoid spaces, title case, emoji, vague names and number prefixes. Keep the exact names required by tools and templates, including established script names.
+
+Two folders have their own numbering.
+
+1. **`knowledge-base/`** uses `NN-name.md` for reading order. Start with `00-facts.md` and follow `INDEX.md`. Keep the existing numbers, including gaps. Scripts read numbered sections of `12-application-answers.md` by their exact identifiers. Check its header before changing any heading.
+2. **`ops/`** uses `NNNN-slug.md` for chronological records. Each of `decisions/`, `briefs/`, `reports/` and `notes/` has its own sequence. A brief and its completion report share a number. Fixed files such as `INDEX.md`, `HANDOFF.md` and `log/activity.md` keep their names.
+
+## Where does X go?
+
+| What you have | Where it goes |
+|---|---|
+| A durable personal fact, including work history, a credential, a skill or a result | `knowledge-base/00-facts.md`. Cite the fact ID in supporting notes. Keep the exact `## 9. Machine block` heading and its `resume-employment` and `canonical-facts` fences. |
+| Work-authorization status or a standing form answer | `knowledge-base/02-work-authorization.md` for status and `knowledge-base/12-application-answers.md` for form answers. |
+| The master résumé wording | `resume/resume.html`. See `resume/README.md` for the build. |
+| Evidence for a claim about work | `projects/CLAIMS-MANIFEST.md` for the evidence index. Use the relevant fact ID. |
+| A preference, convention or settled choice about how to work | `knowledge-base/11-preferences-and-conventions.md` |
+| A writing sample or a phrase the user avoids | `knowledge-base/17-writing.md` |
+| A story, opinion or reason in the user's own words | `knowledge-base/18-in-your-own-words.md` |
+| A locked decision | A new numbered file in `ops/decisions/` and a line in `ops/decisions/INDEX.md` |
+| A research note, investigation or plan across jobs | `ops/notes/NNNN-slug.md` |
+| A work order and its completion report | Matching numbered files in `ops/briefs/` and `ops/reports/` |
+| A session update | Current state in `ops/STATE.md`, a short entry in `ops/log/activity.md` and the resume point in `ops/HANDOFF.md` for a wave or outreach session |
+| Material about one job | `applications/<company>-<role>/` |
+| Search results, tracker entries or send records | `pipeline/` |
+| A board, job source or search filter | `pipeline/job-crawler/boards.yaml`, `sources.yaml` or `filters.yaml`. The agent uses `discover.py` to find and check boards. |
+| Temporary work | The session scratchpad or `.claude/tmp/` if it needs to be inside the repo |
+| A Codex project setting, hook or command rule | `.codex/` |
+| A Codex adapter for a workflow | `.agents/skills/<skill-name>/SKILL.md`, pointing to the workflow owner |
+
+For event routing, use `CLAUDE.md` §7. For the exact record shapes, use `.claude/rules/records-format.md`. Update `knowledge-base/INDEX.md` when its description of a file changes.
 
 ## The per-job dossier
 
-`applications/<company>-<role>/` (e.g. `acme-staff-engineer/`). Fixed shape:
+Start from `applications/TEMPLATE-company-role/`. Give the copy a descriptive folder name under `applications/`, using the employer and role. Check the tracker and the posting ID before making a folder. For distinct openings with the same employer and title, distinguish the folders by posting ID.
 
-- **root:** `README.md` (index + status + apply link + next action), `jd-<slug>.md`, `application.md`,
-  `company-research.md`, `referrals.md`, `interview-prep.md`, **`pre-send-check.md`** (required:
-  gate rule R8 reads it; the six-item checklist before anything ships).
-- `resume/`: the tailored résumé (`resume.html`, the built PDF, **`tailoring.md`** (required,
-  explaining which "cards" you played and why), and `review-passes.md`).
-- `cover-letter/` mirrors `resume/`: `cover-note.md` (the sendable note), `cover-letter.html`, the
-  rendered PDF. **Mandatory in every bundle, never optional, exactly like the résumé.**
-- `sources/`: verbatim page snapshots for every quoted real person; the grounding gate reads these.
-- `correspondence/`: evidence of an external event (an email screenshot, a `.eml`, a short note),
-  filed as `YYYY-MM-DD-<description>.<ext>`.
-- `calls/`: call transcripts.
-- **Optional, produced only when the work calls for them (document, never force):**
-  a `## Paste kit` section inside `application.md`, never a separate file, and only for a named
-  reason (`.claude/rules/application-protocol.md` §14 owns the reasons and the kit's shape),
-  `research-report.md` (a deeper research pass), `referral-<name>.md` + `referral-resumes/`
-  (per-referrer tailoring), `video-slides/` (a walkthrough deck).
+The job description is called the JD. The dossier holds the posting, the evidence for your fit and the materials for that opening. See `.claude/rules/application-protocol.md` §13.3 for the full build rules.
 
-Loose emails, screenshots, and call notes NEVER sit in the dossier root; they go in
-`correspondence/`, `sources/`, or `calls/`.
+| Location inside the dossier | Contents |
+|---|---|
+| `README.md` | Index, apply link, next action and the dossier's single status line |
+| `jd-<slug>.md` | The employer's posting and its header, including the posting URL and recorded date |
+| `jd-map.md` | Each JD requirement linked to evidence or a `GAP` decision. Proposed work belongs under `## Gap closers - you decide`. |
+| `application.md` | Form fields, answers, `Cover slot:` and the record of what was filled and submitted. See the README for status. |
+| `company-research.md` | Research specific to this employer and opening |
+| `pre-send-check.md` | The required six-item research checklist read by `verify_claims.py` |
+| `resume/` | Tailored `resume.html`, the rendered PDF, `tailoring.md` explaining the choices, `review-passes.md` and any local fonts |
+| `cover-letter/` | `cover-note.md`, `cover-letter.html`, the rendered PDF and any local fonts when the application can carry a cover. Use the `Cover slot:` line and `.claude/rules/application-protocol.md` §13.3 to decide. |
+| `answers/` | A rendered answer PDF when the form requests a response as a file. See §13.3 of the application protocol for the distinction between a cover, a work sample, a why-us answer and a short additional note. |
+| `sources/` | Verbatim source snapshots with the URL and fetch date, including evidence for quotations |
+| `correspondence/` | Submission receipts, screenshots, saved email and short records of external events. Use `YYYY-MM-DD-<description>.<ext>`. |
+| `calls/` | Dated call notes and transcripts |
 
----
+**At the root, on demand only:** `/outreach` builds `referrals.md` and `/wave prep` builds `interview-prep.md`. The template may contain starter files for these tasks. Their presence alone tells you nothing about completion.
 
-## Keep-it-tidy rules (the standing housekeeping law, `CLAUDE.md` §12)
+**When the work calls for it:** put `## Paste kit` inside `application.md` for a named reason under `.claude/rules/application-protocol.md` §14. Keep deeper research in `research-report.md` and per-referrer material in `referral-<name>.md` and `referral-resumes/`.
 
-1. **Every file has a home; nothing loose accumulates in a folder root.**
-2. **Supersede → archive or delete, in the same change.** A stale doc beside current work is worse
-   than a missing one.
-3. **Gitignore what must never publish or bloat git:** secrets (`.env`, `.mcp.local.json`), `ops/STATE.md`,
-   `.DS_Store`, large binaries. Never `git add -A` blind; stage only what belongs.
-4. **Leave every folder tidier than you found it.**
-5. **Moving or renaming files:** use `git mv` (preserves history). In the SAME commit, grep every live
-   reference and update it: `CLAUDE.md`, `scripts/`, `pipeline/tracker.html`, `.claude/`,
-   `.gitignore`, live `knowledge-base/`. Leave `ops/notes/`, `ops/log/`, and `ops/decisions/`
-   untouched: they are immutable historical snapshots that legitimately name old paths.
+File emails, screenshots and call notes under `correspondence/`, `sources/` or `calls/` according to their purpose. Keep the dossier root for the working documents above.
 
----
+### Temporary files during a build or fill
+
+- Writer packets live in `.claude/tmp/writer-packet/<slug>/<mode>-part-N.md`. Read all parts for the requested mode.
+- A form read-back lives in `.claude/tmp/forms/<tab>.json`. Keep the tab and dossier paired for handover. The durable answer record belongs in `application.md`.
+- The crawler rebuilds `pipeline/job-feed.md`. The tracker holds the live search state.
+- Outreach bundles in `pipeline/` are generated from the dossiers and ledgers. The message record stays with the relevant dossier.
+
+## Keep-it-tidy rules
+
+1. **Give every file a home.** Keep folder roots clear of loose drafts, screenshots and backups.
+2. **Handle a superseded document in the same change.** With permission, remove it or archive it in its established home. Otherwise mark it `OUTDATED: superseded by <X>`. Preserve the historical record.
+3. **Keep private and bulky working files out of Git.** Check `.gitignore` for `.env`, `.mcp.local.json`, `.claude/settings.local.json`, `ops/STATE.md`, `.DS_Store`, scratch files and crawler cache. Check the staged paths before a commit. Never stage everything blindly.
+4. **Leave each folder tidier than you found it.** Keep the current version easy to identify and retain the evidence supporting it.
+5. **Move or rename tracked files with `git mv`.** Search for the old path and update live references in the same change, including `CLAUDE.md`, `STRUCTURE.md`, `scripts/`, `pipeline/tracker.html`, `.claude/`, `.codex/`, `.agents/`, `.gitignore` and the knowledge base. Preserve historical references in `ops/notes/`, `ops/log/` and `ops/decisions/`.
 
 ## For agents specifically
 
-- **Read `CLAUDE.md` §6 and this file before you touch the tree.**
-- **Never** drop a loose file in a root, or add a new top-level folder without a reason recorded here.
-- **When you rename or move, fix references atomically** (rule 5 above) and confirm the gate still
-  runs: `python3 scripts/check_law.py`.
-- **When you add a genuinely new kind of thing**, add a row to the decision table here so the next
-  agent inherits the rule.
+- Read `CLAUDE.md` §6 and this file before changing the tree.
+- Use the existing home for each file. Record the reason here before adding a top-level folder.
+- Fix references together when moving a file. Run `python3 scripts/check_law.py` and check the affected workflow against its new path.
+- When a genuinely new kind of record appears, add its home to the decision table here. Link to the instruction owner for the rule itself.
+- Follow `CLAUDE.md` §10 for the user's commit and push choice.

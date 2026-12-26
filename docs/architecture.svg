@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1301" role="img" aria-label="Detailed flow diagram of the job-search engine. The /setup command fills in the knowledge base once; ops holds session memory, read at the start of every session and written at the end. A knowledge base of four minimum files feeds a discovery track (a crawler reading any company's job board on the supported systems, free job APIs and the Hacker News hiring thread, plus postings found by web search) and a build track (dossier, resume plus cover letter, outreach drafts, each showing its real sub-parts), both converging on a grounding gate with two rows: five checks on this one dossier's content, and three checks that run repo-wide every session regardless of dossier, also enforced automatically from the harness. A passing draft goes to two human-approval steps, filling the real form via an isolated browser tool and sending outreach by LinkedIn note, direct message or email, that the person themselves submits or sends. Before a dossier is built, a seniority check compares the years the posting asks for with yours and asks you before a job is skipped. A failing draft loops back to Build. The outcome, status, sponsorship, and next action, feeds back into the tracker.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1301" role="img" aria-label="Detailed flow diagram of the job-search engine. The /setup command fills in the knowledge base once; ops holds session memory, read at the start of every session and written at the end. A knowledge base of three minimum files feeds a discovery track (a crawler reading any company's job board on the supported systems, free job APIs and the Hacker News hiring thread, plus postings found by web search) and a build track (dossier, resume plus cover letter, outreach drafts, each showing its real sub-parts), both converging on a grounding gate with two rows: five checks on this one dossier's content, and three checks that run repo-wide every session regardless of dossier, also run automatically from the harness. A passing draft goes to two human-approval steps, filling the real form via an isolated browser tool and sending outreach by LinkedIn note, direct message or email, that the person themselves submits or sends. Before a dossier is built, a seniority check compares the years the posting asks for with yours and asks you before a job is skipped. A failing draft loops back to Build. The outcome, status, sponsorship, and next action, feeds back into the tracker.">
   <defs>
     <pattern id="haz" width="26" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
       <rect width="26" height="12" fill="#16130E"/><rect width="13" height="12" fill="#E4002B"/>
@@ -66,7 +66,7 @@
   <!-- OPS/: session memory, sits outside the main flow. Every session reads it first, writes it last. -->
   <rect class="boxThin" x="72" y="117" width="188" height="34"/>
   <text class="disp" x="86" y="131" style="font-size:13px">OPS/</text>
-  <text class="tag mono" x="86" y="146" style="font-size:8.5px">SESSION MEMORY: READ FIRST, WRITTEN LAST</text>
+  <text class="tag mono" x="86" y="146" style="font-size:8.5px">READ FIRST, WRITTEN LAST</text>
   <path class="flowThin" d="M260,134 L360,134 L360,211 L450,211" marker-end="url(#arrow)"/>
 
   <!-- /setup: the one-time step before Foundation exists -->
@@ -80,7 +80,7 @@
   <rect class="box" x="452" y="0" width="416" height="100"/>
   <text class="disp nodeTitle" x="660" y="41" text-anchor="middle">KNOWLEDGE&#8209;BASE/</text>
   <text class="nodeSub" x="660" y="64" text-anchor="middle">your facts, filled in once</text>
-  <text class="tag mono" x="660" y="84" text-anchor="middle">01 PROFILE &#183; 02 WORK&#8209;AUTH &#183; 07 RESUME &#183; 12 ANSWERS</text>
+  <text class="tag mono" x="660" y="84" text-anchor="middle">00 FACTS &#183; 02 WORK&#8209;AUTH &#183; 12 ANSWERS</text>
 
   <!-- split from foundation -->
   <path class="flow" d="M660,100 L660,126 L280,126 L280,144" marker-end="url(#arrow)"/>
@@ -108,11 +108,11 @@
   <!-- BUILD column -->
   <rect class="boxAlt" x="860" y="146" width="368" height="68"/>
   <text class="disp" x="1044" y="176" text-anchor="middle" style="font-size:18px">DOSSIER</text>
-  <text class="tag mono" x="1044" y="196" text-anchor="middle">/WAVE &#183; JD &#183; RESEARCH &#183; REFERRALS &#183; PREP</text>
+  <text class="tag mono" x="1044" y="196" text-anchor="middle">/WAVE &#183; JD &#183; RESEARCH &#183; JD MAP &#183; RESUME</text>
 
   <rect class="boxAlt" x="860" y="228" width="368" height="68"/>
   <text class="disp" x="1044" y="258" text-anchor="middle" style="font-size:18px">R&#201;SUM&#201; + COVER LETTER</text>
-  <text class="tag mono" x="1044" y="278" text-anchor="middle">5&#8209;PASS REVIEW, EVERY TIME</text>
+  <text class="tag mono" x="1044" y="278" text-anchor="middle">HONESTY REVIEW, EVERY TIME</text>
 
   <rect class="boxAlt" x="860" y="310" width="368" height="68"/>
   <text class="disp" x="1044" y="340" text-anchor="middle" style="font-size:18px">OUTREACH DRAFTS</text>
@@ -145,13 +145,13 @@
     <text class="pillSub mono" x="888" y="598" text-anchor="middle">ONE PAGE, 88%+ FILLED</text>
 
     <rect class="pill" x="1012" y="550" width="205" height="64"/>
-    <text class="pillLabel" x="1114" y="577" text-anchor="middle">voice review</text>
-    <text class="pillSub mono" x="1114" y="598" text-anchor="middle">READ ALOUD AS YOU</text>
+    <text class="pillLabel" x="1114" y="577" text-anchor="middle">voice_check</text>
+    <text class="pillSub mono" x="1114" y="598" text-anchor="middle">NO PHRASE YOU BANNED</text>
   </g>
 
   <!-- divider between the two gate rows -->
   <line x1="104" y1="628" x2="1217" y2="628" stroke="#16130E" stroke-width="1" stroke-dasharray="1 4"/>
-  <text class="rowLabel mono" x="660" y="646" text-anchor="middle">ALSO ENFORCED REPO&#8209;WIDE, EVERY SESSION, FROM THE HARNESS ITSELF, NOT JUST THIS DOSSIER</text>
+  <text class="rowLabel mono" x="660" y="646" text-anchor="middle">ALSO CHECKED REPO&#8209;WIDE, EVERY SESSION, FROM THE HARNESS ITSELF, NOT JUST THIS DOSSIER</text>
 
   <g>
     <rect class="pillWide" x="180" y="660" width="300" height="50"/>

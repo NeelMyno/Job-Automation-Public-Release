@@ -29,8 +29,10 @@ import collections
 import contextlib
 import io
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if __name__ == "__main__" and "--selftest" in sys.argv:
@@ -55,8 +57,8 @@ except Exception as _e:  # a missing file is fine; a file that will not load is 
 
 ROOT = REPO  # the tree being checked; run() sets it (the selftest checks a temp tree)
 
-OWED_OPEN = re.compile(r"@OWED\[")
-OWED_OK = re.compile(r"@OWED\[\s*(them|you)\s*\|\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|\?)\s*\|\s*([^\]]*?)\s*\]")
+OWED_OPEN = R.OWED_OPEN
+OWED_OK = R.OWED_RE
 APP_REQUIRED = ("co", "role", "status", "posted", "source", "jd", "apply", "folder", "refs", "next")
 NET_REQUIRED = ("name", "role", "status")
 DATED_FILE = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|undated)-[a-z0-9][a-z0-9.-]*\.[A-Za-z0-9]+$")
@@ -90,6 +92,8 @@ class Finding:
 class Tally:
     units: collections.Counter = field(default_factory=collections.Counter)
     bad: collections.Counter = field(default_factory=collections.Counter)
+    legacy: collections.Counter = field(default_factory=collections.Counter)
+    warn: list = field(default_factory=list)
 
 
 def _person_parts(recipient: str) -> list[str]:
@@ -213,10 +217,14 @@ def check_tracker(t: R.Tracker, led: list, F: list, T: Tally) -> None:
         if pr:
             T.bad["tracker APPLICATIONS"] += 1
             F.extend(Finding("tracker", where, p) for p in pr)
-    # one posting, one row (records-format section 1): two rows with the same `link` (the crawler's per-posting
+    # one posting, one row: two rows with the same `link` (the crawler's per-posting
     # URL), or the same `jd`/`apply` URL and the same role. One careers page can list two roles: that is two rows.
+    import tracker_sync as TS
+    allowed = set(TS.allow_listed(ROOT))
     seen_url: dict = {}
     for r in t.apps:
+        if TS.row_ids(r) & allowed:
+            continue
         here = f"{R.s(r.get('co'))[:40]} | {R.s(r.get('role'))[:50]}"
         role = role_key(R.s(r.get("role")))
         kinds: dict = {}
@@ -381,6 +389,262 @@ def check_dossiers(t: R.Tracker, F: list, T: Tally, only: set | None = None) -> 
                                      "not YYYY-MM-DD-<lowercase-slug>.<ext> or undated-<slug>.<ext>"))
 
 
+def check_sync(t: R.Tracker, F: list, T: Tally, only: set | None = None) -> None:
+    """A row carries what its dossier knows (pay, posted, folder link), compK matches its comp text,
+    and one posting has one row. Findings match what `scripts/tracker_sync.py` would change, plus
+    duplicate posting ids not listed in pipeline/duplicate-allow.md."""
+    import tracker_sync as TS
+    slugs = None if only is None else {f.split("/", 1)[1] for f in only if f.startswith("applications/")}
+    found = TS.gate_findings(t, ROOT, only=slugs)
+    T.units["tracker rows vs their dossier and posting"] += len(t.apps) if slugs is None else len(found)
+    T.bad["tracker rows vs their dossier and posting"] += len({w for w, _ in found})
+    F.extend(Finding("tracker sync", w, p + " - fix: python3 scripts/tracker_sync.py --write") for w, p in found)
+
+
+# -- content checks on changed rows and activity log times --
+SHOT_EXT = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif"}
+LOG_TIME = re.compile(r"^(?:- |## )(?:\*\*)?(\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2}) ([AP]M) [A-Z]{2,5}\b")
+LOG_FILES = re.compile(r"^ops/log/activity\.md$")
+FUTURE_SLACK = timedelta(minutes=5)
+LATE_WARN = timedelta(hours=3)
+
+
+def _local_tz():
+    """The user's configured time zone (config.TIMEZONE via local_now()), else machine local tzinfo."""
+    try:
+        return _config_probe.local_now().tzinfo  # type: ignore[union-attr]
+    except Exception:
+        return datetime.now().astimezone().tzinfo
+
+
+def _git(args: list, repo: Path) -> str | None:
+    try:
+        p = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=20)
+    except Exception:  # noqa: BLE001
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def head_tracker_html(repo: Path) -> str | None:
+    """pipeline/tracker.html at HEAD, or None (no git or untracked): every row then counts as old."""
+    return _git(["show", "HEAD:pipeline/tracker.html"], repo)
+
+
+def _row_role_key(role: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", (role or "").casefold()))
+
+
+def _row_key(r: dict) -> tuple:
+    return (R.co_key(R.s(r.get("co"))), _row_role_key(R.s(r.get("role"))), R.s(r.get("jd")).strip())
+
+
+def _slug(x: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (x or "").casefold()).strip("-")
+
+
+def changed_rows(t: R.Tracker, head_html: str | None) -> tuple[set, dict]:
+    """(indexes of APPLICATIONS rows differing from HEAD, {row key: HEAD statuses})."""
+    if head_html is None or head_html == t.html:
+        return set(), {}
+    h = R.load_tracker(html=head_html, use_node=False)
+    texts = collections.Counter(h.html[s:e] for s, e in h.app_spans)
+    prev: dict = {}
+    for r in h.apps:
+        prev.setdefault(_row_key(r), set()).add(R.s(r.get("status")))
+    out = set()
+    for i, (s_, e_) in enumerate(t.app_spans):
+        txt = t.html[s_:e_]
+        if texts[txt]:
+            texts[txt] -= 1
+        else:
+            out.add(i)
+    return out, prev
+
+
+def has_receipt(r: dict) -> str | None:
+    """The receipt that backs a submitted status, or None."""
+    f = R.folder_of(r)
+    if not f:
+        return None
+    a = ROOT / f / "application.md"
+    if a.is_file() and SUBMITTED_HEAD.search(a.read_text(encoding="utf-8", errors="replace")):
+        return f"{f}/application.md"
+    cd = ROOT / f / "correspondence"
+    if cd.is_dir():
+        for x in cd.iterdir():
+            if x.suffix.lower() in SHOT_EXT:
+                return str(x.relative_to(ROOT))
+    return None
+
+
+def check_receipts(t: R.Tracker, changed: set, prev: dict, F: list, T: Tally) -> None:
+    """`applied` needs a receipt. Blocks rows newly moved to applied; old rows are counted in legacy."""
+    for i, r in enumerate(t.apps):
+        if R.s(r.get("status")) != "applied":
+            continue
+        T.units["applied rows with a receipt"] += 1
+        if has_receipt(r):
+            continue
+        moved = i in changed and not (prev.get(_row_key(r), set()) & R.SUBMITTED)
+        if moved:
+            T.bad["applied rows with a receipt"] += 1
+            F.append(Finding(
+                "receipt",
+                f"APPLICATIONS {R.s(r.get('co'))[:40]} | {R.s(r.get('role'))[:50]}",
+                "moved to applied with no receipt: no '## SUBMITTED <date>' heading in its dossier's "
+                "application.md and no screenshot in its correspondence/. Record the submit receipt "
+                "or set the row back",
+            ))
+        else:
+            T.legacy["applied rows with no receipt"] += 1
+
+
+def check_duplicates(t: R.Tracker, led: list, changed: set, F: list, T: Tally) -> None:
+    """A lead/active row whose company+role (or posting id) already has a submitted row, dossier, or
+    sent-ledger application row. Blocks rows this change added or edited; old rows are counted in legacy."""
+    import tracker_sync as TS
+    allowed = set(TS.allow_listed(ROOT))
+    by_cr: dict = {}
+    for j, r in enumerate(t.apps):
+        by_cr.setdefault(_row_key(r)[:2], []).append(j)
+    apps_led: dict = {}
+    for lr in led:
+        if lr.kind == "application":
+            apps_led.setdefault(R.co_key(lr.company), []).append(lr)
+    for i, r in enumerate(t.apps):
+        if R.s(r.get("status")) not in R.PRE_SUBMIT:
+            continue
+        co, role, _ = _row_key(r)
+        if not co:
+            continue
+        T.units["lead rows not already worked"] += 1
+        own = R.folder_of(r)
+        why = None
+        for j in by_cr.get((co, role), []):
+            if j == i:
+                continue
+            o = t.apps[j]
+            if R.s(o.get("status")) in R.SUBMITTED:
+                why = f"the same company+role is already {R.s(o.get('status'))} (another row)"
+                break
+            of = R.folder_of(o)
+            if of and of != own:
+                why = f"the same company+role already has a dossier, {of}"
+                break
+        if not why and not own and role:
+            slug = f"applications/{_slug(R.s(r.get('co')))}-{_slug(R.s(r.get('role')))}"
+            if (ROOT / slug).is_dir():
+                why = f"a dossier folder for this company+role exists, {slug}"
+        if not why and co in apps_led:
+            ids = {x.split(":", 1)[-1] for x in TS.row_ids(r)}
+            for lr in apps_led[co]:
+                blob = " ".join((lr.channel, lr.ref, lr.state, lr.by))
+                if any(x and x in blob for x in ids) or (role and _row_role_key(blob).find(role) != -1) or \
+                        (own and own.split("/", 1)[1] in blob):
+                    why = f"the sent-ledger records an application submit for it (line {lr.line})"
+                    break
+        if not why or (TS.row_ids(r) & allowed):
+            continue
+        if i in changed:
+            T.bad["lead rows not already worked"] += 1
+            F.append(Finding(
+                "duplicate",
+                f"APPLICATIONS {R.s(r.get('co'))[:40]} | {R.s(r.get('role'))[:50]}",
+                f"a {R.s(r.get('status'))} row, but {why}. Drop the row or link it",
+            ))
+        else:
+            T.legacy["lead rows already worked elsewhere"] += 1
+
+
+def entry_time(m) -> datetime | None:
+    """The entry's moment, or None when the date or time cannot exist ("9:60 PM")."""
+    try:
+        return _entry_time(m)
+    except ValueError:
+        return None
+
+
+def _entry_time(m) -> datetime:
+    h = int(m.group(2)) % 12 + (12 if m.group(4) == "PM" else 0)
+    d = datetime.fromisoformat(m.group(1))
+    return d.replace(hour=h, minute=int(m.group(3)), tzinfo=_local_tz())
+
+
+def _uncommitted_entries(rel: str, repo: Path) -> list:
+    now = datetime.now(timezone.utc)
+    diff = _git(["diff", "-U0", "HEAD", "--", rel], repo)
+    if diff is None:
+        return []
+    if not diff and _git(["ls-files", "--error-unmatch", "--", rel], repo) is None:
+        lines = enumerate((repo / rel).read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+    else:
+        lines, n = [], 0
+        for ln in diff.splitlines():
+            h = re.match(r"^@@ -\S+ \+(\d+)", ln)
+            if h:
+                n = int(h.group(1))
+            elif ln.startswith("+") and not ln.startswith("+++"):
+                lines.append((n, ln[1:]))
+                n += 1
+    out = []
+    for n, text in lines:
+        m = LOG_TIME.match(text)
+        if m:
+            out.append((n, entry_time(m), now, True))
+    return out
+
+
+def log_entries(rel: str, repo: Path, history: bool = False) -> list:
+    """(line, entry time, time added, uncommitted) for timed entries in ops/log/activity.md."""
+    if not history:
+        return _uncommitted_entries(rel, repo)
+    git_out = _git(["blame", "--line-porcelain", "--", rel], repo)
+    if git_out is None:
+        return []
+    res, added, unc, n = [], None, False, 0
+    for ln in git_out.splitlines():
+        if re.match(r"^[0-9a-f]{40} \d+ \d+", ln):
+            n = int(ln.split()[2])
+            unc = ln.startswith("0" * 40)
+        elif ln.startswith("author-time "):
+            added = datetime.fromtimestamp(int(ln.split()[1]), tz=timezone.utc)
+        elif ln.startswith("\t"):
+            m = LOG_TIME.match(ln[1:])
+            if m:
+                res.append((n, entry_time(m), datetime.now(timezone.utc) if unc else added, unc))
+    return res
+
+
+def check_log_times(rel: str, entries: list, F: list, T: Tally) -> None:
+    """Warn on uncommitted ops/log/activity.md entry times in the future or 3h+ before write time;
+    committed history is counted in legacy."""
+    for n, at, added, unc in entries:
+        T.units["log entry times"] += 1
+        if at is None:
+            if unc:
+                T.warn.append(f"{rel}:{n} - that date or time does not exist: read the clock and correct it")
+            else:
+                T.legacy["log times that do not exist"] += 1
+            continue
+        if at - added > FUTURE_SLACK:
+            mins = int((at - added).total_seconds() // 60)
+            if unc:
+                T.warn.append(
+                    f"{rel}:{n} - entry time is {mins} min AFTER the moment it was written: "
+                    "read the clock in your configured TIMEZONE (scripts/config.py) and write that"
+                )
+            else:
+                T.legacy["log times after their commit"] += 1
+        elif added - at > LATE_WARN:
+            if unc:
+                T.warn.append(
+                    f"{rel}:{n} - entry time is {(added - at).total_seconds() / 3600:.1f} h before it was "
+                    "written; check it is the time the work happened"
+                )
+            else:
+                T.legacy["log times 3h+ before their commit"] += 1
+
+
 def check_debt(text: str | None, F: list, T: Tally) -> None:
     """ops/DEBT.md: every item is one table row `| YYYY-MM-DD | owner | item | OPEN |`, closed by
     changing the status to `CLOSED YYYY-MM-DD: <what fixed it>`. An item written as a heading or in
@@ -463,8 +727,10 @@ SURFACE_OF = (
     (re.compile(r"^pipeline/tracker\.html$"), {"tracker", "dossiers"}),
     (re.compile(r"^pipeline/sent-ledger\.md$"), {"ledger", "tracker"}),
     (re.compile(r"^pipeline/inmail-ledger\.md$"), {"inmail"}),
+    (re.compile(r"^pipeline/duplicate-allow\.md$"), {"sync"}),
     (re.compile(r"^applications/[^/]+/"), {"dossiers"}),
     (re.compile(r"^ops/DEBT\.md$"), {"debt"}),
+    (re.compile(r"^ops/log/activity\.md$"), {"times"}),
     (re.compile(r"^knowledge-base/11-preferences-and-conventions\.md$"), {"kb11"}),
     (re.compile(r"^ops/HANDOFF\.md$"), {"handoff"}),
 )
@@ -482,16 +748,17 @@ def surfaces_for(files: list) -> tuple[set, set]:
     return want, folders
 
 
-def run(files: list | None = None, repo: Path = REPO) -> tuple[list, Tally]:
+def run(files: list | None = None, repo: Path = REPO, head_html: str | None = "git",
+        history: bool = False) -> tuple[list, Tally]:
     global ROOT
     ROOT = repo
     F: list = []
     T = Tally()
-    want = {"tracker", "ledger", "inmail", "dossiers", "debt", "kb11", "handoff"}
+    want = {"tracker", "ledger", "inmail", "dossiers", "debt", "kb11", "handoff", "sync", "times"}
     only = None
     if files is not None:
         want, folders = surfaces_for(files)
-        if "dossiers" in want and not any(f == "pipeline/tracker.html" for f in files):
+        if "dossiers" in want and not {"pipeline/tracker.html", "pipeline/duplicate-allow.md"} & set(files):
             only = folders
         if not want:
             return F, T
@@ -499,23 +766,36 @@ def run(files: list | None = None, repo: Path = REPO) -> tuple[list, Tally]:
     def read(rel):
         p = repo / rel
         return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else None
-    t = R.load_tracker(repo=repo) if want & {"tracker", "ledger", "dossiers"} else None
+    if want & {"tracker", "dossiers"}:
+        want.add("sync")
+    t = R.load_tracker(repo=repo) if want & {"tracker", "ledger", "dossiers", "sync"} else None
     led = []
     if want & {"ledger", "tracker"}:
         led_text = read("pipeline/sent-ledger.md") or ""
         led = check_ledger(led_text, t, F, T) if "ledger" in want else R.ledger_rows(led_text)
     if "tracker" in want:
         check_tracker(t, led, F, T)
+        hh = head_tracker_html(repo) if head_html == "git" else head_html
+        changed, prev = changed_rows(t, hh)
+        check_receipts(t, changed, prev, F, T)
+        check_duplicates(t, led, changed, F, T)
     if "inmail" in want:
         check_inmail(read("pipeline/inmail-ledger.md"), F, T)
     if "dossiers" in want:
         check_dossiers(t, F, T, only)
+    if "sync" in want:
+        check_sync(t, F, T, only)
     if "debt" in want:
         check_debt(read("ops/DEBT.md"), F, T)
     if "kb11" in want:
         check_kb11(read("knowledge-base/11-preferences-and-conventions.md"), F, T)
     if "handoff" in want:
         check_handoff(read("ops/HANDOFF.md"), F, T)
+    if "times" in want:
+        logs = [f for f in files if LOG_FILES.match(f)] if files is not None else ["ops/log/activity.md"]
+        for rel in logs:
+            if (repo / rel).is_file():
+                check_log_times(rel, log_entries(rel, repo, history), F, T)
     return F, T
 
 
@@ -775,6 +1055,116 @@ def selftest() -> int:
         c("one posting: the same crawler link is named whatever the role",
           "Acme | Forklift Driver: same posting as the row Acme | Warehouse Associate " in t10)
         c("one posting: exactly the three duplicates are named", len(F10) == 3)
+    with tempfile.TemporaryDirectory() as td:
+        # sync, receipt, duplicate (HEAD diff), allow-list, and log-time warnings
+        r = Path(td)
+        (r / "pipeline").mkdir()
+        (r / "ops" / "log").mkdir(parents=True)
+        d_rn = r / "applications" / "oak-clinic-rn"
+        (d_rn / "correspondence").mkdir(parents=True)
+        (d_rn / "jd-rn.md").write_text(
+            "URL: https://boards.greenhouse.io/oakclinic/jobs/4411\n"
+            "Posted: 2026-04-02\nComp: $75,000-$88,000/yr\n---\nCharge nurse.\n",
+            encoding="utf-8",
+        )
+        d_shot = r / "applications" / "pine-acct"
+        (d_shot / "correspondence").mkdir(parents=True)
+        (d_shot / "correspondence" / "2026-04-03-confirm.png").write_text("x", encoding="utf-8")
+        (r / "pipeline" / "duplicate-allow.md").write_text("- greenhouse:9911 - second region\n", encoding="utf-8")
+        head_html = (
+            '<script>const APPLICATIONS = [\n'
+            '  {co:"Oak Clinic", role:"Charge Nurse", status:"lead", posted:"unknown", source:"s", jd:"", apply:"", '
+            'folder:"applications/oak-clinic-rn", refs:0, next:"read"},\n'
+            '  {co:"Cedar Co", role:"Bookkeeper", status:"applied", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"", refs:0, applied:"2026-04-01", next:"wait"},\n'
+            '  {co:"Pine Co", role:"Accountant", status:"lead", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"applications/pine-acct", refs:0, next:"apply"},\n'
+            '  {co:"Birch Co", role:"Welder", status:"applied", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"", refs:0, applied:"2026-04-01", next:"wait"},\n'
+            '];\nconst NETWORK = [];\nconst STATUS = {lead:{}, applied:{}};\n'
+            'const NET_STATUS = {lead:{}};\nlet view="apps";</script>'
+        )
+        cur_html = (
+            '<script>const APPLICATIONS = [\n'
+            '  {co:"Oak Clinic", role:"Charge Nurse", status:"applied", posted:"unknown", source:"s", '
+            'jd:"https://boards.greenhouse.io/oakclinic/jobs/4411", apply:"", comp:"", compK:90, '
+            'folder:"applications/oak-clinic-rn", refs:0, applied:"2026-04-04", next:"wait"},\n'
+            '  {co:"Cedar Co", role:"Bookkeeper", status:"applied", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"", refs:0, applied:"2026-04-01", next:"wait"},\n'
+            '  {co:"Pine Co", role:"Accountant", status:"applied", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"applications/pine-acct", refs:0, applied:"2026-04-03", next:"wait"},\n'
+            '  {co:"Birch Co", role:"Welder", status:"applied", posted:"2026-04-01", source:"s", jd:"", apply:"", '
+            'folder:"", refs:0, applied:"2026-04-01", next:"wait"},\n'
+            '  {co:"Birch Co", role:"Welder", status:"lead", posted:"2026-04-05", source:"s", jd:"", apply:"", '
+            'folder:"", refs:0, next:"apply"},\n'
+            '  {co:"Maple Co", role:"Driver", status:"lead", posted:"2026-04-05", source:"s", '
+            'jd:"https://boards.greenhouse.io/maple/jobs/9911", apply:"", folder:"", refs:0, next:"apply"},\n'
+            '  {co:"Maple Co", role:"Driver", status:"lead", posted:"2026-04-05", source:"s", '
+            'jd:"https://boards.greenhouse.io/maple/jobs/9911", apply:"", folder:"", refs:0, next:"apply"},\n'
+            '];\nconst NETWORK = [];\nconst STATUS = {lead:{}, applied:{}};\n'
+            'const NET_STATUS = {lead:{}};\nlet view="apps";</script>'
+        )
+        (r / "pipeline" / "tracker.html").write_text(cur_html, encoding="utf-8")
+        F11, T11 = run(files=["pipeline/tracker.html"], repo=r, head_html=head_html)
+        t11 = "\n".join(str(f) for f in F11)
+        c("sync: flags empty comp, wrong compK, and unknown posted from JD",
+          "comp is empty while its dossier JD states pay" in t11
+          and "compK 90 does not match" in t11
+          and "posted \"unknown\" while its JD header states" in t11)
+        c("sync: honors pipeline/duplicate-allow.md in both check_tracker and check_sync",
+          "Maple Co" not in t11 and "greenhouse:9911" not in t11)
+        c("receipt: newly moved applied row with no receipt blocks",
+          any(f.surface == "receipt" and "Oak Clinic" in f.where for f in F11))
+        c("receipt: untouched old applied row is counted in legacy, not blocking",
+          T11.legacy["applied rows with no receipt"] == 2
+          and not any(f.surface == "receipt" and f.where.startswith("APPLICATIONS Cedar Co") for f in F11)
+          and not any(f.surface == "receipt" and f.where.startswith("APPLICATIONS Birch Co") for f in F11))
+        c("receipt: correspondence screenshot clears receipt requirement",
+          not any(f.surface == "receipt" and "Pine Co" in f.where for f in F11))
+        c("duplicate: new lead matching applied company+role blocks",
+          any(f.surface == "duplicate" and "Birch Co" in f.where for f in F11))
+        F11_old, T11_old = run(files=["pipeline/tracker.html"], repo=r, head_html=None)
+        c("head_html=None treats all rows as old (no receipt/duplicate blocks)",
+          not any(f.surface in ("receipt", "duplicate") for f in F11_old)
+          and T11_old.legacy["applied rows with no receipt"] >= 1)
+        F11_sc, _ = run(files=["applications/oak-clinic-rn/jd-rn.md"], repo=r, head_html=head_html)
+        sync_sc = [f for f in F11_sc if f.surface == "tracker sync"]
+        c("sync: --files dossier scopes sync findings to that dossier",
+          bool(sync_sc) and all("Oak Clinic" in f.where for f in sync_sc))
+        # log time warnings
+        T_log = Tally()
+        F_log: list = []
+        now_utc = datetime(2030, 5, 1, 15, 0, tzinfo=timezone.utc)
+        check_log_times("ops/log/activity.md", [
+            (1, now_utc + timedelta(minutes=10), now_utc, True),
+            (2, now_utc + timedelta(minutes=2), now_utc, True),
+            (3, now_utc - timedelta(hours=4), now_utc, True),
+            (4, now_utc + timedelta(minutes=20), now_utc, False),
+        ], F_log, T_log)
+        c("log time: future and 3h+ uncommitted entries warn and do not block",
+          not F_log and len(T_log.warn) == 2 and T_log.legacy["log times after their commit"] == 1)
+        c("log time: 2 min ahead allowed within slack",
+          not any(":2 " in w for w in T_log.warn))
+        # end-to-end temp git repo for ops/log/activity.md
+        import subprocess as _sp
+        if _git(["--version"], r) is not None:
+            _sp.run(["git", "init", "-q"], cwd=r, check=True)
+            _sp.run(["git", "config", "user.email", "t@example.com"], cwd=r, check=True)
+            _sp.run(["git", "config", "user.name", "t"], cwd=r, check=True)
+            act = r / "ops" / "log" / "activity.md"
+            act.write_text("# log\n", encoding="utf-8")
+            _sp.run(["git", "add", "ops/log/activity.md"], cwd=r, check=True)
+            _sp.run(["git", "commit", "-qm", "init"], cwd=r, check=True)
+            fut = (datetime.now(timezone.utc).astimezone(_local_tz()) + timedelta(minutes=30))
+            stamp = f"{fut:%Y-%m-%d} {fut.strftime('%I:%M %p').lstrip('0')} {fut.tzname() or 'UTC'}"
+            act.write_text("# log\n- 2030-02-03 9:60 PM UTC mistyped\n", encoding="utf-8")
+            F_bad, T_bad = run(files=["ops/log/activity.md"], repo=r)
+            c("log time that cannot exist: a warning with its line, never a crash",
+              not F_bad and any(":2 - that date or time" in w for w in T_bad.warn))
+            act.write_text(f"# log\n- {stamp} test entry\n", encoding="utf-8")
+            F_gt, T_gt = run(files=["ops/log/activity.md"], repo=r)
+            c("log time end-to-end git repo: future uncommitted entry warns, never blocks",
+              not F_gt and any("AFTER" in w for w in T_gt.warn))
     for _label, _ok in _config_guard_cases():
         c(_label, _ok)
     print("\nSELFTEST", "OK" if ok else "FAILED")
@@ -782,6 +1172,14 @@ def selftest() -> int:
 
 
 NO_TRACKER = "records_check: no tracker yet: not checked (pipeline/tracker.html is missing)"
+
+
+def print_legacy(T: Tally) -> None:
+    if T.legacy:
+        print("  old rows, counted not blocked (a row a change touches blocks): "
+              + " | ".join(f"{k} {v}" for k, v in sorted(T.legacy.items())))
+    for w in T.warn:
+        print(f"  warning: {w}")
 
 
 def main(argv: list, repo: Path = REPO) -> int:
@@ -796,11 +1194,11 @@ def main(argv: list, repo: Path = REPO) -> int:
         return selftest()
     if a.repo:
         repo = Path(a.repo).resolve()
-    needs_tracker = a.files is None or surfaces_for(a.files)[0] & {"tracker", "ledger", "dossiers"}
+    needs_tracker = a.files is None or surfaces_for(a.files)[0] & {"tracker", "ledger", "dossiers", "sync"}
     if needs_tracker and not (repo / "pipeline" / "tracker.html").is_file():
         print(NO_TRACKER)
         return 3
-    F, T = run(a.files, repo=repo)
+    F, T = run(a.files, repo=repo, history=a.summary)
     if a.summary:
         print(summary(T))
     if F:
@@ -811,8 +1209,10 @@ def main(argv: list, repo: Path = REPO) -> int:
         if a.limit and len(F) > a.limit:
             print(f"  ... +{len(F) - a.limit} more (--limit 0 prints all)")
         print("  Shapes: .claude/rules/records-format.md. Fix the row, never this checker.")
+        print_legacy(T)
         return 1
     print("records_check: CLEAN" + ("" if a.summary else f" ({sum(T.units.values())} units)"))
+    print_legacy(T)
     return 0
 
 

@@ -12,7 +12,7 @@ a record file; Codex reads it before writing one. This file owns SHAPES only. Me
 owners: what to record and where (CLAUDE.md, the tracker section), @OWED (scripts/commitments.py), the
 cold classes (scripts/cold.py). The grammars in code: scripts/records.py. The gate:
 scripts/records_check.py, which runs at session start and at the end of any turn that changed a record
-file, and fails on any row out of shape.
+file, and names every row out of shape (exit 1 when you run it, a warning at Stop).
 -->
 
 # Record formats
@@ -45,9 +45,15 @@ as the surface's unknown marker below, never left out and never guessed. Check b
   date from a dated record, such as the confirmation email), `on or before YYYY-MM-DD` (no dated record; the
   first day the tracker showed it submitted, so the submit was that day or earlier), `unknown`, or
   `none on record` (the row reached interview or rejection and no record shows any application submit,
-  for example an interview that came from outreach). Set it the same turn the row flips to `applied`.
+  for example an interview that came from outreach). Set it the same turn the row flips to `applied`. A row moved to `applied` needs a receipt: `## SUBMITTED <date>` in its
+  dossier's `application.md`, or a screenshot in `correspondence/`. A new `lead` or `active` row whose company and role
+  already have a submitted row, dossier or sent-ledger row is refused unless `pipeline/duplicate-allow.md` lists it.
 - `posted`: `YYYY-MM-DD` or `unknown`. Anything looser (an approximate date, "about a month ago") goes into
   `notes` as `posted (as recorded): ...`.
+- `comp` / `compK`: `comp` is the posting's own words, or `""` / `null`. `compK` is the yearly US-dollar minimum in
+  thousands (`scripts/comp_parse.py`), `null` when the pay is not yearly or not in dollars. `scripts/tracker_sync.py
+  --write` fills empty `comp`, `compK`, exact `posted` dates and clear `folder` links, and merges extra default `lead`
+  rows. A duplicate you want kept goes in `pipeline/duplicate-allow.md` as `- <ats>:<id> - <reason>`.
 - `folder`: `applications/<slug>` of a folder that exists, or `""`. Never `null`, never without the prefix.
 - `next`: free text, newest first, carrying `@OWED[...]` tokens (section 4). No empty slots in the array (`,,`).
 - `jd`, `apply`, `link`: `jd` is the posting's page and `apply` its form (often the same URL). `link` is the posting
@@ -88,7 +94,8 @@ as the surface's unknown marker below, never left out and never guessed. Check b
 
 ## 4. `@OWED` token (inside APPLICATIONS `next:` or NETWORK `fu:` only)
 
-`@OWED[them|you | YYYY-MM-DD|? | <what, no ]>]`. Required on every interview and offer row
+`@OWED[them|you | YYYY-MM-DD[THH:MM]|? | <what, no ]>]` (`THH:MM` is in your configured time zone). `scripts/commitments.py`
+also flags a promise in a newer `calls/` file that has no matching `@OWED`. Required on every interview and offer row
 (scripts/commitments.py). A take-home, assessment or deadline named in `next:` carries one.
 
 `@OWED-closed[...]` is a finished commitment: same three parts, its text kept, read by no script as open.
@@ -150,3 +157,9 @@ number of cells as the table's header (`| Date | Decision | Why |` as shipped). 
 One block, the `/wave` close template (`.claude/commands/wave.md`), overwritten at each close. Never a
 second top-level `# ` block stacked under the first, and never a block stamped `CLOSED`, `OUTDATED` or
 `superseded`: overwrite it.
+
+## 12. `ops/log/activity.md` entry times
+
+Write each entry's time from the clock, in your configured `TIMEZONE` (`scripts/config.py`). An uncommitted entry dated
+in the future, or three hours or more before it was written, gets a warning from `scripts/records_check.py`; it blocks
+nothing.

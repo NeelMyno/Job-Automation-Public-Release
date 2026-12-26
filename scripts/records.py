@@ -10,8 +10,8 @@ for a follow-up state the parser does not recognise.
 
 This module owns the GRAMMARS in code. The SHAPES are owned in prose by
 `.claude/rules/records-format.md`; `scripts/records_check.py` is the gate that fails on any row out
-of shape; `scripts/cold.py` lists every class of item that can go cold. The @OWED grammar stays with
-its owner, scripts/commitments.py; it is re-exported here so callers import one module.
+of shape; `scripts/cold.py` lists every class of item that can go cold. The `@OWED` regex lives
+here so every gate shares one grammar; its meaning stays with `scripts/commitments.py`.
 
 It reads only.
 
@@ -234,6 +234,16 @@ def _node_eval(html: str) -> dict | None:
         return None
 
 
+def plain_quotes(html: str) -> str:
+    """Tracker text with every escaped quote written as \\u0022, so a `"[^"]*"` read never stops inside a value."""
+    return re.sub(r'(?<!\\)((?:\\\\)*)\\"', lambda m: m.group(1) + "\\u0022", html)
+
+
+def jd_files(folder: Path) -> list:
+    """The saved postings in a folder: jd-*.md, never jd-map.md, which is the agent's own reading of one."""
+    return sorted(p for p in folder.glob("jd-*.md") if p.name != "jd-map.md")
+
+
 def load_tracker(html: str | None = None, repo: Path = REPO, use_node: bool = True) -> Tracker:
     """The tracker's rows and each row's text span. Values come from node when it can run (exactly what
     the browser sees); otherwise from the brace walker. The spans always come from the walker, and the
@@ -373,7 +383,17 @@ def person_keys(name: str) -> set:
     return {k for k in (norm(name), norm(oq.short_name(name or "")), person_key(name)) if k}
 
 
-# @OWED (owner: commitments.py)
+# @OWED[them|you | YYYY-MM-DD or YYYY-MM-DDTHH:MM (local zone) or ? | what].
+# Groups: owner, date, time (or ''), what.
+OWED_RE = re.compile(
+    r"@OWED\[\s*(them|you)\s*\|\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|\?)(?:T((?:[01][0-9]|2[0-3]):[0-5][0-9]))?"
+    r"\s*\|\s*([^\]]*?)\s*\]"
+)
+OWED_OPEN = re.compile(r"@OWED\[")
+OWED_ANY = re.compile(r"@OWED(?:-closed)?\[[^\]]*\]")
+
+
+# @OWED (meaning: commitments.py; grammar above)
 def owed(co: str, text: str, fld: str):
     import commitments as cm
     return cm._parse_owed(co, text, fld)
@@ -387,6 +407,9 @@ def selftest() -> int:
         ok = ok and bool(cond)
         print(("  PASS " if cond else "  FAIL ") + label)
     print("records.py selftest\n")
+    c("plain_quotes keeps a value whole for a simple read",
+      re.search(r'role:"([^"]*)"', plain_quotes(r'{role:"Cook \"nights\"", notes:"a \\"}')).group(1) == r"Cook \u0022nights\u0022"
+      and plain_quotes(r'notes:"a \\"') == r'notes:"a \\"')
     c("fu me|date|what parses", (f := parse_fu("me|2026-01-05|reply to Jordan")) and f.state == "me"
       and f.since == date(2026, 1, 5))
     c("fu closed|?|what parses with an unknown date", (f := parse_fu("closed|?|role filled")) and f.since is None)
@@ -433,6 +456,18 @@ def selftest() -> int:
     c("@OWED is read through commitments.py",
       [(o.owner, o.what) for o in owed("Acme", "@OWED[them|2026-01-09|send the take-home]", "next")]
       == [("them", "send the take-home")])
+    m_timed = OWED_RE.fullmatch("@OWED[you|2030-05-01T17:30|send license copy]")
+    c("OWED_RE parses optional THH:MM into 4 groups",
+      bool(m_timed) and m_timed.groups() == ("you", "2030-05-01", "17:30", "send license copy"))
+    c("OWED_RE rejects invalid hour or minute",
+      OWED_RE.search("@OWED[you|2030-05-01T25:00|x]") is None
+      and OWED_RE.search("@OWED[you|2030-05-01T12:60|x]") is None)
+    m_date = OWED_RE.fullmatch("@OWED[them|2030-05-02|confirm shift]")
+    m_unk = OWED_RE.fullmatch("@OWED[you|?|send times]")
+    c("OWED_RE returns None/empty for group 3 on date-only and '?' tokens",
+      bool(m_date) and not m_date.group(3) and bool(m_unk) and not m_unk.group(3))
+    c("OWED_ANY matches both open and closed tokens",
+      len(OWED_ANY.findall("@OWED[you|2030-05-01|a] @OWED-closed[them|2030-04-01T09:00|b]")) == 2)
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1
 

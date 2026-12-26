@@ -14,21 +14,33 @@ WHAT THIS CHECKS
      not a failure: a short résumé is often simply true, and the fix is never padding. The user
      decides (add real material, adjust the layout, or record the short page as accepted in the
      canonical-facts block with an `accept: short-page` line). See resume/README.md, the owner.
-  3. EVERY EMPLOYMENT ENTRY IS PRESENT. Every employer listed under WORK EXPERIENCE in
-     knowledge-base/07-master-resume.md must appear on the page, and the CURRENT one must sit
-     beside a still-open date range ("Present") rather than only as a project credit.
+  3. EVERY EMPLOYMENT ENTRY AND TITLE IS PRESENT. Every entry in the ```resume-employment```
+     block of knowledge-base/00-facts.md §9 must appear on the page beside its own start date
+     with its exact canonical title, and the CURRENT one must sit beside a still-open date range
+     rather than only as a project credit.
 
      Detection is by date proximity, never by section order: résumé variants order their
      sections differently and an order-based check produces false positives when Education
      happens to sit above Experience in a particular layout.
 
+  4. OPTIONAL FORMAT CHECKS (scripts/config.py): first-person bullets (RESUME_ALLOW_FIRST_PERSON,
+     default True) and tagline under title (RESUME_ALLOW_TAGLINE, default True).
+
+  5. TAILORING TRACE, on a dossier's resume/resume.html only. Fixed sections, order,
+     header, employer headings, titles, dates, Education, Certifications equal the master; no role
+     drops all bullets or loses a bullet without a recorded card-rule row; every changed line
+     traces to a real F- ID in 00-facts.md or a path under knowledge-base/ or projects/ with
+     matching numbers; skills come from the real set (master + F-SKILLS/F-TOOLS + JD asks) and
+     none is on *never:*; optional locked-line: entries stay word for word.
+
 WHAT THIS DOES NOT CHECK
 Whether the content is TRUE (canon.py and verify_claims.py own that), whether it is well written,
-or whether it is tailored to the target. It measures shape and one structural omission.
+or whether it is tailored to the target. It measures shape and structural/trace omissions.
 
     python3 scripts/resume_gate.py                      # every résumé PDF in the repo
     python3 scripts/resume_gate.py <path-or-dossier>    # one file or one dossier
-    python3 scripts/resume_gate.py --selftest            # self-contained, no real résumé required
+    python3 scripts/resume_gate.py --no-cache           # re-check every PDF (bypass cache)
+    python3 scripts/resume_gate.py --selftest           # self-contained, no real résumé required
 
 EXIT CODES
   0  every résumé passes (advisories may be printed; they are not failures)
@@ -83,7 +95,7 @@ class Finding:
 def _parse_required_employment(text: str) -> list[tuple[str, str, bool]]:
     """Parse [(employer, start_date, is_current), ...] out of a WORK EXPERIENCE section's text.
 
-    Two line shapes are accepted, because the KB-07 template writes one and older files the other:
+    Two line shapes are accepted, because the shipped template writes one and older files the other:
       `**Employer, Title** (Mon YYYY - Present)`     the shape knowledge-base/07 ships with
       `**Employer - Title** - Mon YYYY - Present`    the older shape, still read
       `**Employer** (Mon YYYY - Present)`            several titles at one employer; plain title
@@ -111,15 +123,136 @@ def _parse_required_employment(text: str) -> list[tuple[str, str, bool]]:
     return out
 
 
+FACTS = REPO / "knowledge-base" / "00-facts.md"
+FACTS_REL = "knowledge-base/00-facts.md"
+
+_EMP_FENCE = re.compile(r"(?m)^[ \t]*```resume-employment[ \t]*\n(.*?)^[ \t]*```", re.S)
+_CF_FENCE = re.compile(r"(?m)^[ \t]*```canonical-facts[ \t]*\n(.*?)^[ \t]*```", re.S)
+
+FIRST_PERSON = re.compile(
+    r"(?:^|(?<=[\s\u203a\u2022;:.(]))(?:I(?:'ve|'d|'m|\u2019ve|\u2019d|\u2019m)?\s+[a-z]+|We\s+[a-z]+"
+    r"|[Mm]y\s+(?:team|master|capstone|role|work|first|own))\b")
+_INFLATED = re.compile(r"(?:\b(?:Senior|Sr|Lead|Principal|Staff|Head|Chief|Founding)\.?\s*)$", re.I)
+
+
+def _facts_text() -> str:
+    try:
+        return FACTS.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _config_flag(name: str, default: bool) -> bool:
+    try:
+        import config as _cfg
+        return bool(getattr(_cfg, name, default))
+    except Exception:
+        return default
+
+
+def _dossier_of(path) -> Path | None:
+    try:
+        import forward_only as _fo
+        return _fo.dossier_of(path)
+    except Exception:
+        pass
+    if not path:
+        return None
+    try:
+        rel = Path(path).resolve().relative_to(REPO.resolve())
+        if len(rel.parts) >= 2 and rel.parts[0] == "applications":
+            return REPO / "applications" / rel.parts[1]
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def _forward_exempt(dossier: Path | None, rule: str) -> str:
+    if dossier is None:
+        return ""
+    try:
+        import forward_only as _fo
+        return _fo.exempt(dossier, rule) or ""
+    except Exception:
+        return ""
+
+
+def sent_exempt(path) -> str:
+    """Why a résumé is a record of what was already sent ('' = outbound)."""
+    d = _dossier_of(path)
+    if d is None:
+        return ""
+    app = d / "application.md"
+    if app.is_file() and re.search(r"(?m)^## SUBMITTED", app.read_text(encoding="utf-8", errors="replace")):
+        return "submitted (## SUBMITTED in application.md)"
+    try:
+        import fill_ready as _fr
+        rows = _fr.tracker_rows(_fr.TRACKER.read_text(encoding="utf-8")) if _fr.TRACKER.is_file() else []
+        dead = set(_fr.SUBMITTED_STATES) | {"passed", "withdrawn"}
+        for r in rows:
+            if r["folder"] == d.name and r["status"] in dead:
+                return f"tracker status {r['status']}"
+    except Exception:
+        pass
+    return ""
+
+
+# `none` alone on a line of the block: the user confirmed there is no work history to list yet.
+NO_EMPLOYMENT = re.compile(r"(?mi)^[ \t]*none[ \t]*$")
+
+
+def parse_employment(text: str) -> list[tuple[str, str, bool]]:
+    """Parse an anchored ```resume-employment``` block:
+    `employer | title | Mon YYYY - Mon YYYY` (one row per résumé entry; '#' lines are comments).
+    Returns [(employer, start_date, is_current), ...]."""
+    m = _EMP_FENCE.search(text or "")
+    if not m:
+        return []
+    out: list[tuple[str, str, bool]] = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) != 3 or not parts[0] or not parts[1]:
+            continue
+        start = re.match(r"([A-Z][a-z]{2})\s+(\d{4})\s*" + _DASHES, parts[2])
+        if start:
+            out.append((parts[0], f"{start.group(1)} {start.group(2)}", bool(PRESENT.search(parts[2]))))
+    return out
+
+
+def parse_titles(text: str) -> dict[tuple[str, str], str]:
+    """{(employer, start_date): title} from the anchored ```resume-employment``` block."""
+    m = _EMP_FENCE.search(text or "")
+    out: dict[tuple[str, str], str] = {}
+    for line in (m.group(1).splitlines() if m else []):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) != 3 or not parts[0] or not parts[1]:
+            continue
+        start = re.match(r"([A-Z][a-z]{2})\s+(\d{4})\s*" + _DASHES, parts[2])
+        if start:
+            out[(parts[0], f"{start.group(1)} {start.group(2)}")] = parts[1]
+    return out
+
+
+def title_ok(block: str, title: str) -> bool:
+    """The canonical title sits in this employment block word for word, with no added seniority
+    prefix right before it (whitespace-tolerant so PDF line wraps still match)."""
+    flat = re.sub(r"\s+", " ", block)
+    pat = re.compile(r"(?<![\w.])" + re.escape(re.sub(r"\s+", " ", title)).replace(r"\ ", r"\s+")
+                     + r"(?![\w])", re.I)
+    return any(not _INFLATED.search(flat[max(0, m.start() - 12):m.start()]) for m in pat.finditer(flat))
+
+
 def _parse_canonical_facts(text: str) -> dict:
-    """Parse {"never": [...], "number": [...], "exact": [...], "accept": [...]} out of a
-    ```canonical-facts``` block, plus "found": whether the block exists at all. An existing block
-    with no never:/number: lines is a valid fresh state (setup leaves both empty on purpose)."""
-    out: dict = {"never": [], "number": [], "exact": [], "accept": [], "found": False}
-    # The REAL block: its opening fence starts a line, and so does its closing fence. A prose or
-    # comment line that merely MENTIONS "```canonical-facts" (the template's own header explains the
-    # block that way) must never be read as the block, or every rule below it parses to nothing.
-    m = re.search(r"(?m)^[ \t]*```canonical-facts[ \t]*\n(.*?)^[ \t]*```", text, re.S)
+    """Parse {"never": [...], "number": [...], "exact": [...], "accept": [...], "locked-line": [...]}
+    out of an anchored ```canonical-facts``` block, plus "found": whether the block exists."""
+    out: dict = {"never": [], "number": [], "exact": [], "accept": [], "locked-line": [], "found": False}
+    m = _CF_FENCE.search(text or "")
     if not m:
         return out
     out["found"] = True
@@ -129,11 +262,8 @@ def _parse_canonical_facts(text: str) -> dict:
             continue
         kind, _, rest = line.partition(":")
         kind = kind.strip()
-        if kind not in ("never", "number", "exact", "accept"):
+        if kind not in ("never", "number", "exact", "accept", "locked-line"):
             continue
-        # Lines carry up to three pipe-separated fields: key | value | human note. Splitting on
-        # only the first pipe swallows the note into the value and fails every résumé, including
-        # a correctly-written one. That bug is pinned permanently by the selftest below.
         parts = [x.strip() for x in rest.split("|")]
         key = parts[0] if parts else ""
         val = parts[1] if len(parts) > 1 else ""
@@ -143,24 +273,69 @@ def _parse_canonical_facts(text: str) -> dict:
 
 
 def required_employment() -> list[tuple[str, str, bool]]:
-    """The production entry point: always reads the real knowledge-base file.
+    """Read required employment entries from knowledge-base/00-facts.md §9."""
+    return parse_employment(_facts_text())
 
-    Never hardcoded: when the user changes jobs, this gate follows on the next KB edit with no
-    code change.
-    """
-    kb = REPO / "knowledge-base" / "07-master-resume.md"
-    try:
-        return _parse_required_employment(kb.read_text())
-    except OSError:
-        return []
+
+def required_titles() -> dict[tuple[str, str], str]:
+    """Read required job titles from knowledge-base/00-facts.md §9."""
+    return parse_titles(_facts_text())
 
 
 def canonical_facts() -> dict:
-    """The production entry point: always reads the real knowledge-base file."""
-    try:
-        return _parse_canonical_facts((REPO / "knowledge-base" / "07-master-resume.md").read_text())
-    except OSError:
-        return _parse_canonical_facts("")
+    """Read canonical facts from knowledge-base/00-facts.md §9."""
+    return _parse_canonical_facts(_facts_text())
+
+
+def format_problems(text: str, path=None, facts: dict | None = None,
+                    allow_first_person: bool | None = None,
+                    allow_tagline: bool | None = None,
+                    role_spans: list[tuple[str, str, str, str]] | None = None) -> list[str]:
+    """Optional résumé format checks controlled by scripts/config.py:
+    - RESUME_ALLOW_FIRST_PERSON (default True): when False, flag "I"/"we"/"my" bullets.
+    - RESUME_ALLOW_TAGLINE (default True): when False, flag a line between title and contact.
+    - role_spans: optional [(employer, title, company_start, role_start)] to catch a role whose
+      later title is dated from the company's earlier start date."""
+    flat = re.sub(r"\s+", " ", text or "")
+    out: list[str] = []
+    d = _dossier_of(path)
+    old = bool(d and _forward_exempt(d, "page-format"))
+    if allow_first_person is None:
+        allow_first_person = _config_flag("RESUME_ALLOW_FIRST_PERSON", True)
+    if allow_tagline is None:
+        allow_tagline = _config_flag("RESUME_ALLOW_TAGLINE", True)
+
+    if not old and not allow_first_person:
+        hits = [m.group(0) for m in FIRST_PERSON.finditer(flat)]
+        if hits:
+            out.append(
+                f"first-person bullets ({len(hits)}: \"{hits[0]}\" ...). "
+                f"RESUME_ALLOW_FIRST_PERSON is False in scripts/config.py: start bullets with a plain verb.")
+
+    if not old and not allow_tagline:
+        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()][:6]
+        if facts is None:
+            facts = canonical_facts()
+        title_val = dict(facts.get("exact", [])).get("title", "")
+        if title_val and not _PLACEHOLDER.match(title_val):
+            t_at = next((i for i, ln in enumerate(lines)
+                         if ln.lower() == title_val.lower()), None)
+        else:
+            t_at = 1 if len(lines) >= 3 else None
+        c_at = next((i for i, ln in enumerate(lines) if "@" in ln), None)
+        if t_at is not None and c_at is not None and c_at - t_at > 1:
+            out.append(
+                f"a tagline under the title (\"{lines[t_at + 1][:70]}\"). "
+                f"RESUME_ALLOW_TAGLINE is False in scripts/config.py: remove the tagline line.")
+
+    for emp, rtitle, co_start, role_start in (role_spans or []):
+        if co_start.lower() == role_start.lower():
+            continue
+        pat = re.compile(re.escape(rtitle) + r"\W{0,8}" + _loose(co_start), re.I)
+        if emp.lower() in flat.lower() and pat.search(flat):
+            out.append(
+                f"{rtitle} at {emp} is dated from {co_start}; that title started {role_start}.")
+    return out
 
 
 _PLACEHOLDER = re.compile(r"^\[.*\]$")
@@ -263,33 +438,31 @@ def measure(pdf: Path) -> tuple[int, float, str] | None:
     except ImportError:
         return None
     try:
-        doc = fitz.open(pdf)
+        with fitz.open(pdf) as doc:
+            if doc.page_count == 0:
+                return None
+            page = doc[0]
+            blocks = [b for b in page.get_text("blocks") if b[4].strip()]
+            if not blocks:
+                return doc.page_count, 0.0, ""
+            tops = sorted(blocks, key=lambda b: b[1])
+            body_bottom = tops[0][3]
+            gap = 0.10 * page.rect.height
+            for _, nxt in zip(tops, tops[1:]):
+                if nxt[1] - body_bottom > gap:
+                    break
+                body_bottom = max(body_bottom, nxt[3])
+            fill = 100.0 * body_bottom / page.rect.height
+            return doc.page_count, fill, page.get_text()
     except Exception:
         return None
-    if doc.page_count == 0:
-        return None
-    page = doc[0]
-    blocks = [b for b in page.get_text("blocks") if b[4].strip()]
-    if not blocks:
-        return doc.page_count, 0.0, ""
-    # Fill is where the body ENDS, not where the lowest ink is: a naive max(bottom edge) reads a
-    # near-empty page as full the moment a normal footer line sits near the bottom. Walk the
-    # blocks top-down and stop at the first large vertical gap; content below a big hole isn't
-    # part of the body.
-    tops = sorted(blocks, key=lambda b: b[1])
-    body_bottom = tops[0][3]
-    GAP = 0.10 * page.rect.height          # a hole bigger than a tenth of the page ends the body
-    for prev, nxt in zip(tops, tops[1:]):
-        if nxt[1] - body_bottom > GAP:
-            break
-        body_bottom = max(body_bottom, nxt[3])
-    fill = 100.0 * body_bottom / page.rect.height
-    return doc.page_count, fill, page.get_text()
 
 
-def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None) -> Finding | None:
-    """Check one rendered PDF. `required`/`facts` default to the real KB; pass explicit fixture
-    values (as the selftest does) to check against something other than the real repo state."""
+def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None,
+              origin: Path | None = None, titles: dict | None = None) -> Finding | None:
+    """Check one rendered PDF. `required`/`facts`/`titles` default to the real KB; pass explicit
+    fixture values (as the selftest does) to check against something other than the real repo.
+    `origin` threads the HTML source path so dossier exemptions know which dossier is checked."""
     m = measure(pdf)
     if m is None:
         return Finding(str(pdf), ["could not be read as a PDF (is PyMuPDF installed?)"])
@@ -316,7 +489,7 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
             )
         elif accepted is not None and fill >= accepted:
             advisories.append(
-                msg + f" ACCEPTED: knowledge-base/07-master-resume.md records `accept: short-page "
+                msg + f" ACCEPTED: knowledge-base/00-facts.md §9 records `accept: short-page "
                 f"| {accepted:g}`, so a page at or above {accepted:g}% is your decision, not a defect."
             )
         else:
@@ -333,37 +506,33 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
 
     # An empty required-employment list must fail LOUD, never read as "nothing wrong": a KB
     # heading rename or an unreadable file must never silently disable this whole check.
+    no_history = False
     if required is None:
         required = required_employment()
-    if not required:
+        no_history = not required and bool(NO_EMPLOYMENT.search("\n".join(_EMP_FENCE.findall(_facts_text()))))
+    if titles is None:
+        titles = required_titles() if required is not None else {}
+    if not required and not no_history:
         problems.append(
             "the required-employment list is EMPTY, so the employment check did not run. "
-            "knowledge-base/07-master-resume.md must contain a line exactly `### WORK EXPERIENCE` "
-            "followed by `**Employer, Title** (Mon YYYY - Present)` entries (`**Employer** (Mon YYYY "
-            "- Present)` for several titles at one employer; the older `**Employer - Title** - Mon "
-            "YYYY - Present` shape is read too). Fix the KB; do not trust "
-            "this résumé until this line disappears."
+            "knowledge-base/00-facts.md §9 must contain a ```resume-employment``` block of "
+            "`employer | exact title | Mon YYYY - Mon YYYY` entries. Fix 00-facts.md; do not "
+            "trust this résumé until this line disappears."
         )
 
-    # A4 is 595×842pt, US Letter 612×792pt. An A3 page is still "1 page" and prints as two sheets.
-    try:
-        import fitz as _fitz
-        _pg = _fitz.open(pdf)[0].rect
-        if not (560 <= _pg.width <= 640 and 770 <= _pg.height <= 860):
-            problems.append(
-                f"page is {_pg.width:.0f}×{_pg.height:.0f}pt, which is neither A4 (595×842) nor "
-                f"US Letter (612×792). An oversized page is one page only in the file."
-            )
-    except Exception:
-        pass
-
-    # SAME TEXT BLOCK, not merely nearby: a real employment row renders as one text block
-    # containing the employer and its dates together; a projects-section credit does not, even if
-    # it happens to carry a date range too.
+    # A4 is 595x842pt, US Letter 612x792pt. An A3 page is still "1 page" and prints as two sheets.
     blocks: list[str] = []
     try:
-        import fitz as _f
-        blocks = [b[4] for b in _f.open(pdf)[0].get_text("blocks") if b[4].strip()]
+        import fitz as _fitz
+        with _fitz.open(pdf) as _doc:
+            _p0 = _doc[0]
+            _pg = _p0.rect
+            if not (560 <= _pg.width <= 640 and 770 <= _pg.height <= 860):
+                problems.append(
+                    f"page is {_pg.width:.0f}x{_pg.height:.0f}pt, which is neither A4 (595x842) nor "
+                    f"US Letter (612x792). An oversized page is one page only in the file."
+                )
+            blocks = [b[4] for b in _p0.get_text("blocks") if b[4].strip()]
     except Exception:
         blocks = []
 
@@ -389,14 +558,11 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
         # fresh state (nothing retired or locked yet), so it is not a defect.
         if not facts.get("found", True):
             problems.append(
-                "the canonical-facts block in knowledge-base/07-master-resume.md is missing or "
+                "the canonical-facts block in knowledge-base/00-facts.md §9 is missing or "
                 "unparseable, so none of your locked résumé decisions were checked. Restore the "
                 "```canonical-facts``` block before trusting this résumé."
             )
-        # Retired claims come from canon.py, the owner; never a second list here. Two lists is
-        # how a mismatch starts. canon scopes its rules by path prefix, so it must be handed a
-        # real repo-relative path: a bare "resume" string matches no scope and silently returns
-        # zero findings.
+        # Retired claims come from canon.py, the owner; never a second list here.
         try:
             import canon as _canon
             _rel = str(pdf.relative_to(REPO)) if pdf.is_relative_to(REPO) else f"resume/{pdf.name}"
@@ -413,13 +579,8 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
         for bad, why in facts["never"]:
             if re.search(re.escape(bad).replace(r"\ ", r"\s+"), _flat, re.I):
                 problems.append(f"contains a retired string: \"{bad}\". {why}")
+        problems.extend(format_problems(text, origin or pdf, facts=facts))
 
-        # "email" / "portfolio" / "linkedin" have a genuinely universal shape, so they're checked
-        # by finding what's actually on the page and comparing it to the canonical value, which
-        # can catch a WRONG value, not just a missing one. "title" has no universal shape across
-        # roles/industries, so it's checked as a direct presence test instead: is the canonical
-        # title string found anywhere on the page? (A shape-based regex here would only ever
-        # match one specific title pattern and silently do nothing for anyone else's.)
         _EXACT_SHAPE = {
             "email":     r"[\w.+-]+@[\w.-]+\.\w+",
             # "portfolio" is matched by _PORTFOLIO_SHAPE (any top-level domain), see below.
@@ -431,7 +592,7 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
             if _PLACEHOLDER.match(want):
                 problems.append(
                     f"canonical-facts `exact: {label}` is still the template placeholder {want!r} "
-                    f"in knowledge-base/07-master-resume.md. Fill in the real value, or delete the "
+                    f"in knowledge-base/00-facts.md §9. Fill in the real value, or delete the "
                     f"line if it does not apply to you."
                 )
                 continue
@@ -439,7 +600,7 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
                 if not re.search(re.escape(want).replace(r"\ ", r"\s+"), _flat, re.I):
                     problems.append(
                         f"the canonical title {want!r} was not found anywhere on the page "
-                        f"(knowledge-base/07-master-resume.md → canonical-facts)."
+                        f"(knowledge-base/00-facts.md §9 -> canonical-facts)."
                     )
                 continue
             if label == "portfolio":
@@ -452,30 +613,32 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
             if found and not any(want.lower() in x.lower() or x.lower() in want.lower() for x in found):
                 problems.append(
                     f"the {label} on this résumé is {found[0]!r}, but the canonical value is "
-                    f"{want!r} (knowledge-base/07-master-resume.md → canonical-facts)."
+                    f"{want!r} (knowledge-base/00-facts.md §9 -> canonical-facts)."
                 )
-        # A number rule fires on a WRONG COUNT, never on the bare noun: only when a quantity sits
-        # immediately before the noun is it graded, so ordinary prose mentioning the same noun
-        # with no count claim never trips it.
+        # A number rule fires on a WRONG COUNT, never on the bare noun. The noun has to follow its count
+        # on the page, and a date's year is not a count.
+        _MONTH_BEFORE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+$", re.I)
+        _num_word_alt = "|".join(sorted(_NUM_WORDS, key=len, reverse=True))
         for trigger, required_value in facts["number"]:
             noun = re.escape(trigger).replace(r"\ ", r"\s+")
-            for q in re.finditer(r"([\d][\d,\.]*\s*\+?|[Tt]en|[Tw]welve)\s*(?:\w+\s+){0,2}?" + noun,
+            for q in re.finditer(rf"(?<![A-Za-z])([\d][\d,\.]*\s*\+?|\b(?:{_num_word_alt})\b)\s*(?:\w+\s+){{0,2}}?" + noun,
                                  _flat, re.I):
                 said = q.group(1).strip().rstrip("+").rstrip(".")
                 want = required_value.strip()
-                _s = said.replace(",", "").lower().rstrip("m+")
-                _w = want.replace(",", "").lower().rstrip("m+")
+                if re.fullmatch(r"(?:19|20)\d\d", said) and _MONTH_BEFORE.search(_flat[:q.start(1)]):
+                    continue  # "Sep 2022" ends a date line; the noun belongs to the next line
+                _s = _NUM_WORDS.get(said.lower(), said.replace(",", "").lower().rstrip("m+"))
+                _w = _NUM_WORDS.get(want.lower(), want.replace(",", "").lower().rstrip("m+"))
                 if _s == _w:
-                    continue
-                if re.fullmatch(r"[Tt]welve", said) and want == "12":
                     continue
                 problems.append(
                     f"says \"{said} {trigger}\" but the canonical value is \"{want}\" "
-                    f"(knowledge-base/07-master-resume.md → canonical-facts). Fix the résumé, "
-                    f"or change the fact in the KB if the real number moved."
+                    f"(knowledge-base/00-facts.md §9 -> canonical-facts). Fix the résumé, "
+                    f"or change the fact in 00-facts.md if the real number moved."
                 )
 
     if text:
+        _flat_emp = re.sub(r"\s+", " ", text)
         for emp, start, is_current in required:
             if not _listed(emp, start):
                 if is_current:
@@ -485,9 +648,9 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
                     )
                 else:
                     problems.append(
-                        f"employment entry MISSING: {emp} ({start}). Every employer under WORK "
-                        f"EXPERIENCE in knowledge-base/07-master-resume.md must be on the page "
-                        f"beside its own dates. A tailored résumé re-emphasises; it never "
+                        f"employment entry MISSING: {emp} ({start}). Every employer in the "
+                        f"resume-employment block of knowledge-base/00-facts.md §9 must be on the "
+                        f"page beside its own dates. A tailored résumé re-emphasizes; it never "
                         f"deletes a job."
                     )
             elif is_current and not _listed(emp, "Present"):
@@ -495,27 +658,33 @@ def check_pdf(pdf: Path, required: list | None = None, facts: dict | None = None
                     f"the CURRENT employer ({emp}) is on the page but not beside an open date "
                     f"range. It must read as employment, not as a finished engagement."
                 )
+            want_title = (titles or {}).get((emp, start))
+            if want_title and _listed(emp, start):
+                rows = ([b for b in _emp_blocks if emp.lower() in b.lower() and re.search(_loose(start), b, re.I)]
+                        if blocks else [_flat_emp])
+                if rows and not any(title_ok(b, want_title) for b in rows):
+                    problems.append(
+                        f"the job title for {emp} ({start}) is not \"{want_title}\" as "
+                        f"knowledge-base/00-facts.md §9 states it. Titles are never changed, "
+                        f"inflated, or shortened. Rebuild from resume/resume.html."
+                    )
 
     rel = str(pdf.relative_to(REPO)) if pdf.is_relative_to(REPO) else str(pdf)
     return Finding(rel, problems, advisories, open_items) if (problems or advisories or open_items) else None
 
 
-def _html_employment_problems(src: Path, required: list | None = None) -> list[str]:
-    """The employment-completeness check on the HTML SOURCE, before anything is rendered.
-
-    This is the one that can fire at the moment of a bad edit, before anything has even been
-    rendered to a PDF.
-    """
+def _html_employment_problems(src: Path, required: list | None = None,
+                              titles: dict | None = None) -> list[str]:
+    """The employment-completeness and title check on the HTML SOURCE, before anything renders."""
     try:
-        raw = src.read_text()
+        raw = src.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
     body = re.sub(r"<style.*?</style>", "", raw, flags=re.S)
     body = re.sub(r"<(script|head)[\s\S]*?</\1>", "", body)
     flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))
     problems: list[str] = []
-    # The title rows under one employer heading can run past _near's span, so they are read as far
-    # as the employer's first bullet list.
+
     def _in_rows(emp: str, token: str) -> bool:
         for h in re.finditer(re.escape(emp), body, re.I):
             end = re.search(r"<(?:ul|li)\b", body[h.end():])
@@ -524,14 +693,497 @@ def _html_employment_problems(src: Path, required: list | None = None) -> list[s
                 return True
         return False
 
-    for emp, start, is_current in (required_employment() if required is None else required):
+    req_list = required_employment() if required is None else required
+    tmap = required_titles() if titles is None else titles
+    for emp, start, is_current in req_list:
         if not _near(flat, emp, start) and not _in_rows(emp, start):
             problems.append(
                 f"{'the CURRENT job' if is_current else 'employment entry'} MISSING: {emp} "
-                f"({start}). Copy resume/resume.html and apply only the delta noted in this "
-                f"dossier's tailoring.md. Don't author a résumé from scratch per application."
+                f"({start}). Copy resume/resume.html and apply only the changed lines recorded "
+                f"in this dossier's tailoring.md. Don't author a résumé from scratch per application."
+            )
+        elif (want := tmap.get((emp, start))) and not any(
+                title_ok(flat[max(0, h.start() - 200): h.end() + 200], want)
+                for h in re.finditer(re.escape(emp), flat, re.I)):
+            problems.append(
+                f"the job title for {emp} ({start}) is not \"{want}\" as "
+                f"knowledge-base/00-facts.md §9 states it."
             )
     return problems
+
+
+# Tailoring trace: verify a dossier's resume/resume.html against the master résumé.
+TRACE_HEADING = re.compile(r"(?m)^##\s+Changed lines\b[^\n]*$")
+_BLOCK_TAG = re.compile(r"</?(?:div|li|ul|ol|h\d|p|br|section|hr|span\s+class=\"meta\")\b[^>]*>", re.I)
+
+
+def _tnorm(s: str) -> str:
+    """Text of an HTML fragment, tags out, entities decoded, quotes straightened, whitespace collapsed."""
+    import html as _html
+    s = _BLOCK_TAG.sub(" ", s or "")
+    s = _html.unescape(re.sub(r"<[^>]+>", "", s))
+    s = (s.replace("\u2019", "'").replace("\u2018", "'")
+          .replace("\u201c", '"').replace("\u201d", '"').replace("\u00a0", " "))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _cell_norm(s: str) -> str:
+    """A tailoring.md table cell as résumé text: markdown bold/code and wrapping quotes dropped."""
+    s = (s or "").replace("\\|", "|").replace("**", "").replace("`", "")
+    s = _tnorm(s)
+    if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
+        s = s[1:-1].strip()
+    return s
+
+
+def _skill_norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").replace("\u2019", "'")).strip().strip(".").strip().casefold()
+
+
+def resume_parts(raw: str) -> dict:
+    """Parts of a résumé HTML compared by the tailoring trace."""
+    body = raw.split("<body", 1)[-1]
+    body = body.split(">", 1)[-1] if "<body" in raw else body
+    body = re.sub(r"<style.*?</style>|<script.*?</script>|<!--.*?-->", "", body, flags=re.S)
+    first = body.find("<section")
+    out: dict = {"header": _tnorm(body[:first] if first >= 0 else ""), "order": [], "jobs": [],
+                 "projects": [], "skills": [], "other": {}}
+    for sec in re.findall(r"<section\b[^>]*>(.*?)</section>", body, re.S):
+        title = " + ".join(_tnorm(h) for h in re.findall(r"<h2[^>]*>(.*?)</h2>", sec, re.S)) or "(untitled)"
+        out["order"].append(title)
+        key = title.casefold()
+        if key == "experience":
+            for block in re.split(r'<div class=["\']job["\']>', sec)[1:]:
+                co = re.search(r'<span class=["\']co["\']>(.*?)</span>', block, re.S)
+                ul = re.search(r"<ul[^>]*>(.*?)</ul>", block, re.S)
+                out["jobs"].append({
+                    "employer": _tnorm(co.group(1)) if co else "?",
+                    "head": _tnorm(re.sub(r"<ul[^>]*>.*?</ul>", " ", block, flags=re.S)),
+                    "bullets": [_tnorm(li) for li in re.findall(r"<li[^>]*>(.*?)</li>", ul.group(1) if ul else "", re.S)],
+                })
+        elif key == "selected projects":
+            out["projects"] = [_tnorm(li) for li in re.findall(r"<li[^>]*>(.*?)</li>", sec, re.S)]
+        elif key == "skills":
+            for div in re.findall(r'<div class=["\']skill["\']>(.*?)</div>', sec, re.S):
+                lab = re.match(r"\s*<b>(.*?)</b>(.*)$", div, re.S)
+                label = _tnorm(lab.group(1)).rstrip(":").strip() if lab else ""
+                rest = _tnorm(lab.group(2) if lab else div)
+                out["skills"].append({"label": label, "line": _tnorm(div),
+                                      "items": [x.strip() for x in rest.rstrip(".").split(",") if x.strip()]})
+        else:
+            out["other"][title] = _tnorm(sec)
+    return out
+
+
+def fact_ids(text: str | None = None) -> set[str]:
+    """Every F- ID defined in knowledge-base/00-facts.md (`- **F-XXX**` or `| F-N-XXX |`)."""
+    t = _facts_text() if text is None else text
+    return set(re.findall(r"\*\*(F-[A-Z0-9]+(?:-[A-Z0-9]+)*)\*\*", t)) | \
+        set(re.findall(r"(?m)^\|\s*(F-[A-Z0-9]+(?:-[A-Z0-9]+)*)\s*\|", t))
+
+
+def _fact_body(fid: str, text: str) -> str:
+    m = re.search(r"(?m)^- \*\*" + re.escape(fid) + r"\*\*(.*)$", text)
+    return m.group(1) if m else ""
+
+
+def _items(s: str) -> list[str]:
+    return [x.strip() for x in re.split(r",|;", s or "") if x.strip()]
+
+
+def allowed_skills(master_parts: dict | None = None, text: str | None = None) -> tuple[set[str], set[str]]:
+    """(allowed, never), casefolded. Reads master Skills items plus generic F-SKILLS
+    (Printed:/Extra:/*never:*) and F-TOOLS (Daily:/Stack:/Tools line:) from 00-facts.md."""
+    t = _facts_text() if text is None else text
+    allowed: set[str] = set()
+
+    def add(item: str) -> None:
+        item = re.sub(r"^(?:the|and)\s+", "", item.strip(), flags=re.I)
+        if not item or _PLACEHOLDER.match(item):
+            return
+        allowed.add(_skill_norm(item))
+        bare = re.sub(r"\s*\([^)]*\)", "", item).strip()
+        if bare:
+            allowed.add(_skill_norm(bare))
+        parts = bare.split("/")
+        if len(parts) > 1 and " " not in bare and all(p[:1].isupper() for p in parts):
+            allowed.update(_skill_norm(p) for p in parts)
+
+    for s in (master_parts or {}).get("skills", []):
+        for it in s["items"]:
+            add(it)
+    sk = _fact_body("F-SKILLS", t)
+    sk_pos = sk.split("*never:*", 1)[0]
+    for pat in (r"(?:Printed|As printed):\s*([^.]*)", r"(?:Extra|Fuller):\s*([^.]*)"):
+        m = re.search(pat, sk_pos, re.I)
+        if m:
+            for it in _items(m.group(1)):
+                add(it)
+    tl = re.sub(r"\([^)]*\)", "", _fact_body("F-TOOLS", t).split("*src:*")[0])
+    for pat in (r"Daily:\s*([^.]*)", r"Stack:\s*([^.]*)", r"Tools line:\s*([^.]*)"):
+        m = re.search(pat, tl, re.I)
+        if m:
+            for it in _items(m.group(1)):
+                add(it)
+    never: set[str] = set()
+    nv = sk.split("*never:*", 1)[1] if "*never:*" in sk else ""
+    for chunk in nv.split(";"):
+        chunk = re.sub(r"\([^)]*\)", "", chunk)
+        chunk = re.sub(r"\s+as\s+(?:proven\s+)?skills\b.*$", "", chunk.strip()).strip().strip('"').strip()
+        chunk = re.sub(r"^knows\s+", "", chunk)
+        for it in chunk.split(","):
+            it = it.replace('"', "").strip()
+            if it and not _PLACEHOLDER.match(it):
+                never.add(_skill_norm(it))
+                if "/" in it and " " not in it:
+                    never.update(_skill_norm(p) for p in it.split("/") if p)
+    return allowed - never, never
+
+
+def changed_lines_table(md: str) -> list[dict]:
+    """Rows of the `## Changed lines` table: {n, section, master, line, jd, source}."""
+    m = TRACE_HEADING.search(md or "")
+    if not m:
+        return []
+    rest = md[m.end():]
+    nxt = re.search(r"(?m)^#{1,2}\s", rest)
+    rest = rest[:nxt.start()] if nxt else rest
+    rows = []
+    for ln in rest.splitlines():
+        ln = ln.strip()
+        if not ln.startswith("|"):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip("|"))]
+        if len(cells) < 6 or re.fullmatch(r":?-{2,}:?", cells[0] or "-") or cells[0] == "#":
+            continue
+        rows.append({"n": cells[0], "section": cells[1], "master": cells[2], "line": _cell_norm(cells[3]),
+                     "jd": cells[4], "source": cells[5]})
+    return rows
+
+
+SOURCE_ROOTS = ("knowledge-base", "projects")
+
+
+def _source_path_ok(p: str, base: Path | None) -> bool:
+    """True when `p` exists under knowledge-base/ or projects/ within the repo."""
+    for root in (REPO, base):
+        if root is None:
+            continue
+        try:
+            q = (root / p).resolve()
+            rel = q.relative_to(REPO.resolve())
+        except (ValueError, OSError):
+            continue
+        if q.exists() and rel.parts and rel.parts[0] in SOURCE_ROOTS:
+            return True
+    return False
+
+
+def source_problems(source: str, ids: set[str], base: Path | None = None) -> list[str]:
+    """[] when Source names at least one real F- ID or knowledge-base/ or projects/ path,
+    and every F- ID it names is defined in 00-facts.md."""
+    cited = re.findall(r"\bF-[A-Z0-9]+(?:-[A-Z0-9]+)*\b", source or "")
+    bad = [c for c in cited if c not in ids]
+    paths = []
+    for tok in re.split(r"[\s,;()`'\"]+", (source or "").replace("**", "")):
+        if not tok or tok.startswith("http") or tok.startswith("F-"):
+            continue
+        if "/" in tok or re.search(r"\.(?:md|html|py|json|txt|pdf)\b", tok):
+            p = re.sub(r"[:#\u00a7].*$", "", tok).rstrip(".")
+            if p and _source_path_ok(p, base):
+                paths.append(p)
+    out = []
+    if bad:
+        out.append(f"cites {', '.join(bad)}, which knowledge-base/00-facts.md does not define")
+    if not (set(cited) - set(bad)) and not paths:
+        out.append("names no F- ID from knowledge-base/00-facts.md and no path that exists under "
+                   "knowledge-base/ or projects/ (README.md, scripts/, ops/ and the dossier's own "
+                   "files are not sources)")
+    return out
+
+
+REMOVED_CELL = re.compile(r"^\(?removed\)?\.?$", re.I)
+REMOVAL_WORD = re.compile(r"\b(?:removed|deleted|left\s+off|left\s+out|out|cut|dropped)\b", re.I)
+CARD_RULE = re.compile(r"\u00a7\s*13\.2|\bcard\s+rule\b|\bcard\s+OUT\b", re.I)
+
+
+def recorded_removal(bullet: str, rows: list[dict], md: str) -> bool:
+    """True when tailoring.md records removing `bullet` under the card rule."""
+    key = bullet.casefold().rstrip(".").strip()
+    for r in rows:
+        if (REMOVED_CELL.match(r["line"] or "") and _cell_norm(r["master"]).casefold().rstrip(".").strip() == key
+                and re.search(r"card\s+rule", r["source"] or "", re.I)):
+            return True
+    for ln in (md or "").splitlines():
+        flat = _cell_norm(ln).casefold()
+        rest = flat.replace(key, " ")
+        if key and key in flat and REMOVAL_WORD.search(rest) and CARD_RULE.search(rest):
+            return True
+    return False
+
+
+_NUM_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()) if i >= 2}
+_NUM_WORDS.update({"twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60",
+                   "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100",
+                   "thousand": "1000"})
+
+
+def number_tokens(text: str) -> set[str]:
+    """Normalized numbers in text: digits (commas removed) and count words two through thousand."""
+    t = (text or "").replace("\u2019", "'")
+    out = {re.sub(r"(?<=\d),(?=\d{3}\b)", "", m.group(0)).rstrip(".")
+           for m in re.finditer(r"\d+(?:[.,]\d+)*", t)}
+    out |= {_NUM_WORDS[w.casefold()] for w in re.findall(r"[A-Za-z]+", t) if w.casefold() in _NUM_WORDS}
+    return out
+
+
+def fact_row_text(fid: str, text: str | None = None) -> str:
+    """The 00-facts.md line(s) defining `fid`."""
+    t = _facts_text() if text is None else text
+    rows = re.findall(r"(?m)^\s*- \*\*" + re.escape(fid) + r"\*\*.*$", t)
+    rows += re.findall(r"(?m)^\|\s*" + re.escape(fid) + r"\s*\|.*$", t)
+    return "\n".join(rows)
+
+
+def master_skill_set(mp: dict) -> set[str]:
+    out: set[str] = set()
+    for s in mp.get("skills", []):
+        for it in s["items"]:
+            out.add(_skill_norm(it))
+            bare = re.sub(r"\s*\([^)]*\)", "", it).strip()
+            if bare:
+                out.add(_skill_norm(bare))
+    return out
+
+
+def jd_text(dossier: Path) -> str:
+    """Concatenated jd-*.md text from the dossier root and sources/."""
+    parts = []
+    for f in sorted(list(dossier.glob("jd-*.md")) + list((dossier / "sources").glob("jd-*.md"))):
+        if f.name == "jd-map.md":  # the agent's own map, never the posting
+            continue
+        try:
+            parts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    return "\n".join(parts).replace("\u2019", "'")
+
+
+def jd_asks(item: str, jd: str) -> bool:
+    """True when the JD names `item` (whole word, case-insensitive, with or without parenthetical)."""
+    if not jd:
+        return False
+    for form in {item.strip(), re.sub(r"\s*\([^)]*\)", "", item).strip()}:
+        if form and re.search(r"(?<![\w])" + re.escape(form) + r"(?![\w])", jd, re.I):
+            return True
+    return False
+
+
+def _match_dossier_job(mj: dict, djobs: list[dict], used: set[int]) -> dict | None:
+    """Match a master job entry against unused dossier jobs, safe for repeat employers."""
+    for idx, j in enumerate(djobs):
+        if idx not in used and j["employer"] == mj["employer"] and j["head"] == mj["head"]:
+            used.add(idx)
+            return j
+    for idx, j in enumerate(djobs):
+        if idx not in used and j["employer"] == mj["employer"]:
+            used.add(idx)
+            return j
+    return None
+
+
+def trace_core(d: dict, mp: dict, rows: list[dict], ids: set[str], skills: tuple[set[str], set[str]],
+               base: Path | None = None, has_table: bool = True, md: str = "",
+               facts: dict | None = None, ftext: str | None = None) -> tuple[list[str], list[str]]:
+    """Run the tailoring trace on parsed HTML parts. Returns (hard_problems, advisories)."""
+    hard: list[str] = []
+    adv: list[str] = []
+    prefix = "tailoring trace: "
+    if d["header"] != mp["header"]:
+        hard.append(prefix + f"the header differs from the master (name, title line and contact are fixed). "
+                             f"Dossier: \"{d['header'][:110]}\"")
+    if d["order"] != mp["order"]:
+        hard.append(prefix + f"the section order is {d['order']}, the master's is {mp['order']} (fixed).")
+    for title, txt in mp["other"].items():
+        if d["other"].get(title) != txt:
+            hard.append(prefix + f"the {title} section differs from the master (fixed).")
+    for title in d["other"]:
+        if title not in mp["other"]:
+            hard.append(prefix + f"a section the master does not have: {title}.")
+    used: set[int] = set()
+    for mj in mp["jobs"]:
+        j = _match_dossier_job(mj, d["jobs"], used)
+        if j is None:
+            hard.append(prefix + f"the {mj['employer']} block ({mj['head'][:50]}) is missing.")
+            continue
+        if j["head"] != mj["head"]:
+            hard.append(prefix + f"the {mj['employer']} heading (employer, title, or dates) differs from the master (fixed).")
+        if mj["bullets"] and not j["bullets"]:
+            hard.append(prefix + f"{mj['employer']} has no bullets; every role keeps at least one, recorded removal or not.")
+        removed = [b for b in mj["bullets"] if b not in j["bullets"] and recorded_removal(b, rows, md)]
+        if len(j["bullets"]) + len(removed) < len(mj["bullets"]):
+            gone = [b for b in mj["bullets"] if b not in j["bullets"] and b not in removed]
+            hard.append(prefix + f"{mj['employer']} has {len(j['bullets'])} bullet(s), the master has {len(mj['bullets'])}"
+                        f"{f' ({len(removed)} removal(s) recorded)' if removed else ''}. Reword or replace a bullet; "
+                        f"never drop one unless tailoring.md records the removal (card rule). Missing: "
+                        f"{'; '.join(repr(x[:60]) for x in gone[:3]) or '(reworded lines)'}.")
+    if [j["employer"] for j in d["jobs"]] != [j["employer"] for j in mp["jobs"]]:
+        hard.append(prefix + "the employers or their order differ from the master (fixed).")
+    master_lines = {b for j in mp["jobs"] for b in j["bullets"]} | set(mp["projects"])
+    by_line: dict[str, list[dict]] = {}
+    for r in rows:
+        by_line.setdefault(r["line"], []).append(r)
+    on_page = [b for j in d["jobs"] for b in j["bullets"]] + list(d["projects"])
+    for ln in on_page:
+        if ln in master_lines:
+            continue
+        hits = by_line.get(ln, [])
+        if not hits:
+            hard.append(prefix + f"a changed line with no row in tailoring.md '## Changed lines'"
+                        f"{'' if has_table else ' (the table is missing)'}: \"{ln[:120]}\". "
+                        f"Record it with its JD row and Source, or use the master's line.")
+            continue
+        errs = [f"row {r['n']}: {e}" for r in hits for e in source_problems(r["source"], ids, base)]
+        if len(errs) >= len(hits) or any("does not define" in e for e in errs):
+            hard.append(prefix + f"the row for \"{ln[:80]}\" has a bad Source ({'; '.join(errs)}).")
+        cited = {c for r in hits for c in re.findall(r"\bF-[A-Z0-9]+(?:-[A-Z0-9]+)*\b", r["source"] or "")}
+        held = set()
+        for c in cited & ids:
+            held |= number_tokens(fact_row_text(c, ftext))
+        missing = sorted(number_tokens(ln) - held)
+        if missing:
+            hard.append(prefix + f"the changed line \"{ln[:80]}\" has number(s) {', '.join(missing)} "
+                        f"that no 00-facts.md row it cites holds ({', '.join(sorted(cited)) or 'none cited'}). "
+                        f"Cite the F- row that holds each number, or use the master's line.")
+    # Optional locked-line: entries in canonical-facts must appear word for word (may move sections).
+    cf = canonical_facts() if facts is None else facts
+    page_all = set(on_page) | {s["line"] for s in d["skills"]}
+    for label, locked in cf.get("locked-line", []):
+        if not locked or _PLACEHOLDER.match(locked):
+            continue
+        norm_locked = _tnorm(locked)
+        if norm_locked and not any(norm_locked in ln for ln in page_all):
+            hard.append(prefix + f"locked-line '{label}' is missing or reworded on this résumé. "
+                        f"Expected word for word: \"{norm_locked[:120]}\"")
+    allowed, never = skills
+    master_sk = master_skill_set(mp)
+    jd = jd_text(base) if base is not None else ""
+    labels = {s["label"].casefold() for s in mp["skills"]}
+    for s in d["skills"]:
+        if s["label"].casefold() not in labels:
+            hard.append(prefix + f"a Skills line labelled \"{s['label']}\"; the master's labels are "
+                        f"{sorted(x['label'] for x in mp['skills'])}.")
+        for it in s["items"]:
+            k = _skill_norm(it)
+            if k in never:
+                hard.append(prefix + f"skill \"{it}\" is on the F-SKILLS *never:* list (knowledge-base/00-facts.md).")
+            elif k not in allowed:
+                hard.append(prefix + f"skill \"{it}\" is not in the real set (master Skills lines, F-SKILLS, "
+                            f"F-TOOLS). Use a name from that set.")
+            elif k not in master_sk and not jd_asks(it, jd):
+                hard.append(prefix + f"skill \"{it}\" is not on the master's Skills lines and the dossier's "
+                            f"jd-*.md does not ask for it.")
+    page = set(on_page) | {s["line"] for s in d["skills"]} | {", ".join(s["items"]) for s in d["skills"]}
+    page_cf = {x.casefold().rstrip(".") for x in page}
+    for r in rows:
+        if r["line"] and not REMOVED_CELL.match(r["line"]) and r["line"].casefold().rstrip(".") not in page_cf:
+            adv.append(prefix + f"stale row {r['n']} in tailoring.md: its Dossier line is not on the résumé "
+                       f"(\"{r['line'][:80]}\").")
+    return hard, adv
+
+
+_OLD_MASTERS: list | None = None
+
+
+def _old_masters() -> list[tuple[str, str, dict]]:
+    """[(short sha, date, parts)] for prior committed versions of resume/resume.html, newest first."""
+    global _OLD_MASTERS
+    if _OLD_MASTERS is None:
+        import subprocess
+        _OLD_MASTERS = []
+        try:
+            log = subprocess.run(["git", "log", "--format=%h %ad", "--date=short", "--", "resume/resume.html"],
+                                 cwd=REPO, capture_output=True, text=True, timeout=30).stdout.split("\n")
+            for ln in log:
+                if not ln.strip():
+                    continue
+                sha, date = ln.split()[:2]
+                raw = subprocess.run(["git", "show", f"{sha}:resume/resume.html"], cwd=REPO,
+                                     capture_output=True, text=True, timeout=30).stdout
+                if raw:
+                    _OLD_MASTERS.append((sha, date, resume_parts(raw)))
+        except Exception:
+            pass
+    return _OLD_MASTERS
+
+
+def _overlap(d: dict, mp: dict) -> int:
+    a = {b for j in d["jobs"] for b in j["bullets"]} | set(d["projects"]) | set(d["other"].values()) | {d["header"]}
+    b = {x for j in mp["jobs"] for x in j["bullets"]} | set(mp["projects"]) | set(mp["other"].values()) | {mp["header"]}
+    return len(a & b) + sum(1 for j in d["jobs"] for k in mp["jobs"] if j["head"] == k["head"])
+
+
+def trace_exempt(dossier: Path) -> str:
+    """Why a dossier is outside the trace's scope ('' = in scope): scaffold dossiers
+    (EXAMPLE-*, TEMPLATE-*), submitted dossiers, forward-only exemptions, or dead tracker rows."""
+    if dossier.name.startswith(("EXAMPLE-", "TEMPLATE-")):
+        return f"scaffold dossier ({dossier.name})"
+    app = dossier / "application.md"
+    if app.is_file() and re.search(r"(?m)^## SUBMITTED", app.read_text(encoding="utf-8", errors="replace")):
+        return "submitted (## SUBMITTED in application.md)"
+    if why := _forward_exempt(dossier, "tailoring-trace"):
+        return why
+    return sent_exempt(app)
+
+
+def is_dossier_resume(src: Path) -> bool:
+    """True for <dossier>/resume/resume.html, False for the master resume/resume.html."""
+    try:
+        return (src.name == "resume.html" and src.parent.name == "resume"
+                and src.resolve() != (REPO / "resume" / "resume.html").resolve())
+    except OSError:
+        return False
+
+
+def tailoring_trace(src: Path, master: Path | None = None, old_masters: list | None = None,
+                    check_exempt: bool = True, facts_text: str | None = None) -> tuple[list[str], list[str]]:
+    """Run the tailoring trace on a dossier's resume/resume.html."""
+    master = master or (REPO / "resume" / "resume.html")
+    dossier = src.parent.parent
+    if check_exempt and trace_exempt(dossier):
+        return [], []
+    try:
+        d = resume_parts(src.read_text(encoding="utf-8", errors="replace"))
+        mp = resume_parts(master.read_text(encoding="utf-8", errors="replace"))
+    except OSError as e:
+        return [f"tailoring trace: could not read {e.filename}"], []
+    tpath = src.parent / "tailoring.md"
+    md = tpath.read_text(encoding="utf-8", errors="replace") if tpath.is_file() else ""
+    rows = changed_lines_table(md)
+    ft = _facts_text() if facts_text is None else facts_text
+    ids = fact_ids(ft)
+    cf = _parse_canonical_facts(ft)
+    has_table = bool(TRACE_HEADING.search(md))
+    hard, adv = trace_core(d, mp, rows, ids, allowed_skills(mp, ft), dossier, has_table, md,
+                           facts=cf, ftext=ft)
+    if not hard:
+        return hard, adv
+    olds = _old_masters() if old_masters is None else old_masters
+    cur = _overlap(d, mp)
+    best = max(olds, key=lambda o: _overlap(d, o[2]), default=None)
+    if best is None or _overlap(d, best[2]) <= cur:
+        return hard, adv
+    sha, date, op = best
+    h2, a2 = trace_core(d, op, rows, ids, allowed_skills(op, ft), dossier, has_table, md,
+                        facts=cf, ftext=ft)
+    note = (f"tailoring trace: built from an older master (resume/resume.html at {sha}, {date}); "
+            f"{len(hard)} difference(s) against today's master come from the master moving on. Rebuild from "
+            f"the current master when this dossier is next touched (resume/README.md).")
+    if not h2:
+        return [], adv + [note]
+    return [x.replace("the master", f"its master ({sha})") for x in h2], a2 + [note]
 
 
 def _render_html(src: Path) -> Path | None:
@@ -553,35 +1205,28 @@ def _render_html(src: Path) -> Path | None:
         return None
 
 
-def check_html(src: Path, required: list | None = None, facts: dict | None = None) -> Finding | None:
-    """The HTML résumé source, reconciled with the PDF-render truth.
-
-    Page-fill can't be proven from source text alone. An HTML-only check (employment entries
-    present in the raw markup) can therefore pass a résumé whose RENDERED page is actually
-    under-filled or has spilled to a second page, so the HTML path and the PDF path could reach
-    opposite verdicts on the identical résumé. PDF-render is the truth, so this renders the HTML
-    with the repo's own build renderer and runs the full PDF gate on the result, giving the same
-    verdict as running the gate on the built PDF directly.
-
-    Fallback (no renderer available): the source-employment check still runs, plus a loud
-    'page-fill NOT verified' finding, so a missing renderer fails closed instead of silently
-    reporting a clean one-page résumé it never actually measured.
-    """
+def check_html(src: Path, required: list | None = None, facts: dict | None = None,
+               titles: dict | None = None) -> Finding | None:
+    """The HTML résumé source, reconciled with the PDF-render truth."""
     rel = str(src.relative_to(REPO)) if src.is_relative_to(REPO) else str(src)
+    t_hard, t_adv = (tailoring_trace(src) if is_dossier_resume(src) else ([], []))
     rendered = _render_html(src)
     if rendered is not None:
         try:
-            pf = check_pdf(rendered, required=required, facts=facts)
+            pf = check_pdf(rendered, required=required, facts=facts, origin=src, titles=titles)
         finally:
             rendered.unlink(missing_ok=True)
-        return Finding(rel, list(pf.problems), list(pf.advisories), list(pf.open_items)) if pf else None
-    problems = _html_employment_problems(src, required=required)
+        problems = (list(pf.problems) if pf else []) + t_hard
+        advisories = (list(pf.advisories) if pf else []) + t_adv
+        open_items = list(pf.open_items) if pf else []
+        return Finding(rel, problems, advisories, open_items) if (problems or advisories or open_items) else None
+    problems = _html_employment_problems(src, required=required, titles=titles) + t_hard
     problems.append(
         "page-fill and page-count NOT verified: no HTML renderer (weasyprint) is available, so "
         "this run cannot prove the rendered résumé is one full page. Run the gate on the built "
         "PDF (resume/*.pdf), which measures the truth."
     )
-    return Finding(rel, problems)
+    return Finding(rel, problems, t_adv)
 
 
 _NOT_RESUME_DIRS = {"cover-letter", "cover", "correspondence", "sources", "calls", "fonts"}
@@ -691,7 +1336,7 @@ def selftest() -> int:
     _exact_only = _parse_canonical_facts("```canonical-facts\nexact: email | a@example.com\n```\n")
     ok &= _t0("[S1] a block with only exact: lines is FOUND (empty never/number is a valid state)",
               _exact_only["found"] and not _exact_only["never"] and not _exact_only["number"])
-    # S2: the KB-07 template's employer shape and the older shape both parse, and agree.
+    # S2: the shipped template's employer shape and the older shape both parse, and agree.
     _new = _parse_required_employment(
         "### WORK EXPERIENCE\n\n**Initech, Store Manager** (Oct 2022 - Present)\n- x\n\n"
         "**Globex Corp, Analyst** (November 2018 - Sep 2022)\n### KEY PROJECTS\n")
@@ -722,7 +1367,7 @@ def selftest() -> int:
               not _in_role_rows(["Umbrella Logistics", "Hooli \u00b7 Driver", "Jan 2014 to Feb 2017"],
                                 "Umbrella Logistics", "Jan 2014", ["Hooli"]))
     ok &= _t0("[S6] a heading that already has its own date is not a title group",
-              not _in_role_rows(["State University Aug 2014 to May 2016", "Nov 2018 to Sep 2022"],
+              not _in_role_rows(["State University Jan 2011 to Dec 2014", "Nov 2018 to Sep 2022"],
                                 "State University", "Nov 2018", []))
     # S5: a portfolio domain in ANY top-level domain is read; code and file names are not.
     _pc = lambda t: _portfolio_candidates(t)
@@ -769,6 +1414,7 @@ def selftest() -> int:
     _h = REPO / "applications" / "TEMPLATE-company-role" / "resume" / "resume.html"
     ok &= _t0(f"[S4b] {_h.relative_to(REPO)} is on disk and carries no -weasy- vendor property",
               _h.is_file() and "-weasy-" not in _h.read_text(encoding="utf-8", errors="replace"))
+    ok &= _selftest_new_checks(_t0)
     try:
         import fitz
     except ImportError:
@@ -810,7 +1456,7 @@ def selftest() -> int:
                 page.insert_text((50, y), "Community flu clinic, volunteer lead", fontsize=9); y += 16
                 if education_name:
                     page.insert_text((50, y), "EDUCATION", fontsize=11); y += 16
-                    page.insert_text((50, y), f"{education_name} - MS Nursing  Aug 2014 - May 2016", fontsize=8)
+                    page.insert_text((50, y), f"{education_name} - BSN  Jan 2011 - Dec 2014", fontsize=8)
         f = Path(tempfile.mkstemp(suffix=".pdf")[1]); d.save(f); return f
 
     current = [e for e, _, c in required if c]
@@ -967,8 +1613,8 @@ center program (2019-present).</p>
         _mt_row = ('<div class="role" style="display:flex;justify-content:space-between">'
                    '<div>{}</div><div>{}</div></div>')
         _mt_rows = [("Regional Dispatch Operations Lead, Southern Territory", "Jun 2021 to Present"),
-                    ("Senior Dispatch Coordinator, Southern Territory", "Aug 2019 to May 2021"),
-                    ("Night Shift Dispatch Coordinator, Tulsa Terminal", "Jan 2018 to Jul 2019"),
+                    ("Senior Dispatch Coordinator, Southern Territory", "Jul 2019 to May 2021"),
+                    ("Night Shift Dispatch Coordinator, Tulsa Terminal", "Jan 2018 to Jun 2019"),
                     ("Dispatch Clerk, Tulsa Terminal", "Mar 2017 to Dec 2017")]
 
         def _mt_html(rows) -> str:
@@ -1107,8 +1753,358 @@ center program (2019-present).</p>
         else:
             print("  · [e2e] fixture-based PDF checks  -> SKIPPED (weasyprint not available)")
 
+    # Same-start-date concurrent employers: deleting one while the other keeps Sep 2016 fails.
+    _conc_req = [("Harbor Freight Desk", "Sep 2016", False), ("Umbrella Diner", "Sep 2016", False)]
+    _conc_d = fitz.open()
+    _conc_p = _conc_d.new_page(width=595, height=842)
+    _cy = 50
+    _conc_p.insert_text((40, _cy), "Harbor Freight Desk - Dispatcher  Sep 2016 - Nov 2018", fontsize=8); _cy += 12
+    while _cy < 842 * 0.93:
+        _conc_p.insert_text((40, _cy), "body line", fontsize=8); _cy += 12
+    _conc_f = Path(tempfile.mkstemp(suffix=".pdf")[1])
+    _conc_d.save(_conc_f); _conc_d.close()
+    ok &= _t("[emp] concurrent employers sharing Sep 2016: deleting one fails",
+             bool(check_pdf(_conc_f, required=_conc_req, facts=dict(facts, never=[], number=[], exact=[]))))
+    _conc_f.unlink(missing_ok=True)
+
+    # Word-number regression: "ten patient charts" matches canonical "10".
+    _wn_facts = dict(facts, never=[], exact=[], number=[("patient charts", "10")])
+    _wn_d = fitz.open()
+    _wn_p = _wn_d.new_page(width=595, height=842)
+    _wy = 50
+    for _e, _s, _c in required:
+        _wn_p.insert_text((40, _wy), f"{_e} - Nurse  {_s} - {'Present' if _c else 'Sep 2022'}", fontsize=8); _wy += 12
+    _wn_p.insert_text((40, _wy), "Audited ten patient charts every Friday.", fontsize=9); _wy += 14
+    while _wy < 842 * 0.93:
+        _wn_p.insert_text((40, _wy), "body line", fontsize=8); _wy += 12
+    _wn_f = Path(tempfile.mkstemp(suffix=".pdf")[1])
+    _wn_d.save(_wn_f); _wn_d.close()
+    ok &= _t("[num] word 'ten' matches canonical '10' (no false mismatch)",
+             check_pdf(_wn_f, required=required, facts=_wn_facts) is None)
+    _wn_f.unlink(missing_ok=True)
+
     print(f"\n{'SELFTEST OK' if ok else 'SELFTEST FAILED'}: {len(cases) + 1}+ cases, fully self-contained")
     return 0 if ok else 1
+
+
+def _selftest_new_checks(_t0) -> bool:
+    """Self-contained selftests across multiple fields for employment, titles, format switches,
+    tailoring trace, locked-line, repeat employers, word-number matching, and verdict caching."""
+    import hashlib
+    import tempfile as _tf
+    ok = True
+
+    # 1. parse_employment() and parse_titles() (anchored fence, comment ignored, multi-field).
+    _emp_md = (
+        "<!-- mention of ```resume-employment\nExample Employer | Example Title | Jan 2020 - Present\n``` -->\n\n"
+        "```resume-employment\n"
+        "# employer | title | dates\n"
+        "Mercy Regional Hospital | Charge Nurse | Oct 2021 - Present\n"
+        "LedgerWorks CPA | Staff Accountant | Jun 2019 - Sep 2021\n"
+        "Oak Creek Schools | Reading Specialist | Aug 2016 - May 2019\n"
+        "Northside Electric | Apprentice | Jan 2015 - Jul 2016\n"
+        "bad row without pipes\n"
+        "Broken Co | Foreman | someday\n"
+        "```\n"
+    )
+    _pe = parse_employment(_emp_md)
+    ok &= _t0("[emp] anchored fence parses valid rows and ignores comments/malformed/undated",
+              _pe == [("Mercy Regional Hospital", "Oct 2021", True),
+                      ("LedgerWorks CPA", "Jun 2019", False),
+                      ("Oak Creek Schools", "Aug 2016", False),
+                      ("Northside Electric", "Jan 2015", False)])
+    ok &= _t0("[emp] absent fence returns empty list",
+              parse_employment("No fence here.\n") == [])
+    _pt = parse_titles(_emp_md)
+    ok &= _t0("[titles] parse_titles captures exact titles",
+              _pt[("LedgerWorks CPA", "Jun 2019")] == "Staff Accountant"
+              and _pt[("Mercy Regional Hospital", "Oct 2021")] == "Charge Nurse")
+
+    # 2. title_ok() checks exact title and blocks inflated seniority prefixes.
+    ok &= _t0("[titles] inflated 'Senior Staff Accountant' fails when canonical is 'Staff Accountant'",
+              not title_ok("LedgerWorks CPA · Senior Staff Accountant\nJun 2019 - Sep 2021", "Staff Accountant"))
+    ok &= _t0("[titles] shortened 'Accountant' fails when canonical is 'Staff Accountant'",
+              not title_ok("LedgerWorks CPA · Accountant\nJun 2019 - Sep 2021", "Staff Accountant"))
+    ok &= _t0("[titles] multi-line wrapped title passes",
+              title_ok("Umbrella Freight · Regional\nDispatch Lead\nJun 2021 - Present", "Regional Dispatch Lead"))
+    ok &= _t0("[titles] canonical title starting with 'Senior' or 'Lead' still passes",
+              title_ok("Acme Retail · Lead Cashier\nMar 2020 - Present", "Lead Cashier")
+              and title_ok("Beta CPA · Senior Auditor\nJan 2021 - Present", "Senior Auditor"))
+
+    # 3. format_problems() obeys config switches (first-person and tagline).
+    _fp_text = "Sam Lee\nStaff Accountant\nDetail-focused auditor\nsam@example.com\nI closed the books monthly."
+    _fp_facts = {"exact": [("title", "Staff Accountant")], "never": [], "number": [], "accept": [], "locked-line": []}
+    ok &= _t0("[format] first-person and tagline PASS when switches are True",
+              format_problems(_fp_text, facts=_fp_facts, allow_first_person=True, allow_tagline=True) == [])
+    _fp_fail = format_problems(_fp_text, facts=_fp_facts, allow_first_person=False, allow_tagline=False)
+    ok &= _t0("[format] first-person and tagline FAIL when switches are False",
+              len(_fp_fail) == 2 and any("first-person" in x for x in _fp_fail)
+              and any("tagline" in x for x in _fp_fail))
+    ok &= _t0("[format] generalized role-span check catches collapsed dates",
+              bool(format_problems("Harbor Logistics Lead Driver Jan 2020 - Present",
+                                   facts=_fp_facts, allow_first_person=True, allow_tagline=True,
+                                   role_spans=[("Harbor Logistics", "Lead Driver", "Jan 2020", "Aug 2023")])))
+
+    # 4. Tailoring trace, locked-line, repeat employers, skills, sources.
+    _ftext = (
+        "# Facts\n"
+        "- **F-EMP-1** LedgerWorks CPA audited 45 client accounts across 3 states.\n"
+        "- **F-EMP-2** Harbor Logistics managed 12 dock bays; cut delays by five hours weekly.\n"
+        "- **F-SKILLS** Printed: Month-end close, GAAP, Excel. Extra: NetSuite, Payroll tax. *never:* QuickBooks\n"
+        "- **F-TOOLS** Daily: Excel, SAP. Stack: Power BI.\n"
+        "```canonical-facts\n"
+        "exact: email | alex.chen@example.com\n"
+        "exact: title | Staff Accountant\n"
+        "locked-line: license | CPA Candidate, State Board Eligible\n"
+        "```\n"
+    )
+    _master_html = (
+        "<html><body>"
+        "<div class='name'>Alex Chen</div><div class='title'>Staff Accountant</div>"
+        "<div class='contact'>alex.chen@example.com</div>"
+        "<section><h2>Skills</h2>"
+        "<div class='skill'><b>Core:</b> Month-end close, GAAP, Excel.</div></section>"
+        "<section><h2>Experience</h2>"
+        '<div class="job"><span class="co">LedgerWorks CPA</span> · Staff Accountant · Jan 2022 - Present'
+        "<ul><li>Closed 45 monthly accounts on schedule.</li>"
+        "<li>Prepared quarterly tax workpapers.</li></ul></div>"
+        '<div class="job"><span class="co">Harbor Logistics</span> · Night Clerk · Jan 2020 - Aug 2021'
+        "<ul><li>Tracked 12 dock bays per shift.</li></ul></div>"
+        '<div class="job"><span class="co">Harbor Logistics</span> · Day Lead · Jan 2022 - Feb 2022'
+        "<ul><li>Trained incoming shift clerks.</li></ul></div>"
+        "</section>"
+        "<section><h2>Selected Projects</h2>"
+        "<ul><li>CPA Candidate, State Board Eligible.</li></ul></section>"
+        "<section><h2>Education</h2><div>State U, BS Accounting</div></section>"
+        "</body></html>"
+    )
+    _ids = fact_ids(_ftext)
+    _cf = _parse_canonical_facts(_ftext)
+    _mp = resume_parts(_master_html)
+    _sk = allowed_skills(_mp, _ftext)
+
+    def _tr(d_html: str, md: str = "", jd: str = "") -> tuple[list[str], list[str]]:
+        with _tf.TemporaryDirectory() as _td2:
+            base = Path(_td2) / "co-role"
+            (base / "resume").mkdir(parents=True)
+            if jd:
+                (base / "jd-role.md").write_text(jd, encoding="utf-8")
+            rows = changed_lines_table(md)
+            return trace_core(resume_parts(d_html), _mp, rows, _ids, _sk, base,
+                              bool(TRACE_HEADING.search(md)), md, facts=_cf, ftext=_ftext)
+
+    ok &= _t0("[trace] clean copy passes", _tr(_master_html)[0] == [])
+    _reord = _master_html.replace(
+        "<li>Closed 45 monthly accounts on schedule.</li><li>Prepared quarterly tax workpapers.</li>",
+        "<li>Prepared quarterly tax workpapers.</li><li>Closed 45 monthly accounts on schedule.</li>")
+    ok &= _t0("[trace] reordered bullets pass", _tr(_reord)[0] == [])
+    _reword = _master_html.replace("Closed 45 monthly accounts on schedule.",
+                                   "Audited 45 client accounts across 3 states.")
+    _ok_table = ("\n## Changed lines\n\n"
+                 "| # | Section | Master line | Dossier line | JD row | Source |\n|---|---|---|---|---|---|\n"
+                 "| 1 | LedgerWorks | Closed 45 monthly accounts on schedule. | "
+                 "Audited 45 client accounts across 3 states. | R1 | F-EMP-1 |\n")
+    ok &= _t0("[trace] reworded bullet with valid F- ID and matching numbers passes",
+              _tr(_reword, _ok_table)[0] == [])
+    ok &= _t0("[trace] reworded bullet without table row fails", bool(_tr(_reword)[0]))
+    ok &= _t0("[trace] an F- ID that is not in 00-facts.md fails",
+              bool(_tr(_reword, _ok_table.replace("F-EMP-1", "F-DOES-NOT-EXIST"))[0]))
+    _bad_num = _master_html.replace("Closed 45 monthly accounts on schedule.",
+                                    "Audited 99 client accounts across 3 states.")
+    ok &= _t0("[trace] digit not in cited F- row fails",
+              bool(_tr(_bad_num, _ok_table.replace("45 client", "99 client"))[0]))
+    _bad_word_num = _master_html.replace("Tracked 12 dock bays per shift.",
+                                         "Cut dock delays by seven hours weekly.")
+    _wn_table = ("\n## Changed lines\n\n"
+                 "| # | Section | Master line | Dossier line | JD row | Source |\n|---|---|---|---|---|---|\n"
+                 "| 1 | Harbor | Tracked 12 dock bays per shift. | "
+                 "Cut dock delays by seven hours weekly. | R2 | F-EMP-2 |\n")
+    ok &= _t0("[trace] spelled number not in cited F- row fails", bool(_tr(_bad_word_num, _wn_table)[0]))
+    _good_word_num = _master_html.replace("Tracked 12 dock bays per shift.",
+                                          "Cut dock delays by five hours weekly.")
+    ok &= _t0("[trace] spelled number matching cited F- row passes",
+              _tr(_good_word_num, _wn_table.replace("seven", "five"))[0] == [])
+    ok &= _t0("[trace] Source pointing at README.md or ops/ fails",
+              bool(_tr(_reword, _ok_table.replace("F-EMP-1", "README.md"))[0])
+              and bool(_tr(_reword, _ok_table.replace("F-EMP-1", "ops/DEBT.md"))[0]))
+    _dropped = _master_html.replace("<li>Prepared quarterly tax workpapers.</li>", "")
+    ok &= _t0("[trace] dropped bullet without card-rule row fails", bool(_tr(_dropped)[0]))
+    _drop_zero = _master_html.replace("<li>Tracked 12 dock bays per shift.</li>", "")
+    _card_row = ("\n## Changed lines\n\n"
+                 "| # | Section | Master line | Dossier line | JD row | Source |\n|---|---|---|---|---|---|\n"
+                 "| 1 | Harbor | Tracked 12 dock bays per shift. | (removed) | R1 | card rule |\n")
+    ok &= _t0("[trace] role left with zero bullets fails even with card rule",
+              bool(_tr(_drop_zero, _card_row)[0]))
+    ok &= _t0("[trace] skill on *never:* list fails",
+              bool(_tr(_master_html.replace("Excel.", "Excel, QuickBooks."))[0]))
+    ok &= _t0("[trace] skill outside real set fails",
+              bool(_tr(_master_html.replace("Excel.", "Excel, Pottery."))[0]))
+    ok &= _t0("[trace] extra skill without JD asking fails",
+              bool(_tr(_master_html.replace("Excel.", "Excel, NetSuite."))[0]))
+    ok &= _t0("[trace] extra skill asked by JD passes",
+              _tr(_master_html.replace("Excel.", "Excel, NetSuite."),
+                  jd="Experience with NetSuite is required.")[0] == [])
+    ok &= _t0("[trace] locked-line reworded fails",
+              bool(_tr(_master_html.replace("State Board Eligible", "Licensed"))[0]))
+    _moved_lock = (_master_html
+                   .replace("<li>CPA Candidate, State Board Eligible.</li>", "<li>Volunteered at tax clinic.</li>")
+                   .replace("<li>Prepared quarterly tax workpapers.</li>",
+                            "<li>CPA Candidate, State Board Eligible.</li>"))
+    ok &= _t0("[trace] locked-line moved intact with valid row passes",
+              _tr(_moved_lock,
+                  "\n## Changed lines\n\n"
+                  "| # | Section | Master line | Dossier line | JD row | Source |\n|---|---|---|---|---|---|\n"
+                  "| 1 | Projects | CPA Candidate, State Board Eligible. | Volunteered at tax clinic. | R1 | F-EMP-1 |\n"
+                  "| 2 | LedgerWorks | Prepared quarterly tax workpapers. | CPA Candidate, State Board Eligible. | R1 | F-EMP-1 |\n")[0] == [])
+    ok &= _t0("[trace] changed header fails",
+              bool(_tr(_master_html.replace("Alex Chen", "Alex J. Chen"))[0]))
+    ok &= _t0("[trace] changed Education fails",
+              bool(_tr(_master_html.replace("BS Accounting", "MS Finance"))[0]))
+    ok &= _t0("[trace] changed section order fails",
+              bool(_tr(_master_html.replace(
+                  "<section><h2>Skills</h2><div class='skill'><b>Core:</b> Month-end close, GAAP, Excel.</div></section>", "")
+                  .replace("</body>", "<section><h2>Skills</h2><div class='skill'><b>Core:</b> Month-end close, GAAP, Excel.</div></section></body>"))[0]))
+    _stale_h, _stale_a = _tr(_master_html, _ok_table)
+    ok &= _t0("[trace] stale row is advisory only, not a fail",
+              not _stale_h and any("stale row" in a for a in _stale_a))
+    # Also verify a malformed/missing F-SKILLS line never crashes allowed_skills().
+    ok &= _t0("[trace] allowed_skills ignores placeholders and handles empty F-SKILLS",
+              allowed_skills({}, "- **F-SKILLS** Printed: [placeholder]. *never:* [placeholder]\n") == (set(), set()))
+    # Repeat employer with two stints: deleting only the second stint must fail!
+    _drop_stint2 = _master_html.replace(
+        '<div class="job"><span class="co">Harbor Logistics</span> · Day Lead · Jan 2022 - Feb 2022'
+        '<ul><li>Trained incoming shift clerks.</li></ul></div>', "")
+    ok &= _t0("[trace] repeat employer with two stints catches missing second stint",
+              bool(_tr(_drop_stint2)[0]))
+    ok &= _t0("[trace] scaffold dossiers (EXAMPLE-/TEMPLATE-) are exempt",
+              bool(trace_exempt(REPO / "applications" / "TEMPLATE-company-role"))
+              and bool(trace_exempt(REPO / "applications" / "EXAMPLE-fixture-selftest")))
+
+    # 5. Cache hit, --no-cache bypass, and salt invalidation when facts change.
+    global CACHE, FACTS
+    _saved_cache, _saved_facts = CACHE, FACTS
+    with _tf.TemporaryDirectory() as _td3:
+        CACHE = Path(_td3) / "cache.json"
+        _f_kb = Path(_td3) / "00-facts.md"
+        _f_kb.write_text("v1", encoding="utf-8")
+        FACTS = _f_kb
+        _f_pdf = Path(_td3) / "sample-resume.pdf"
+        _f_pdf.write_bytes(b"pdf-bytes")
+        _calls = [0]
+        _orig_check = globals()["check_pdf"]
+
+        def _counting(p, *a, **kw):
+            _calls[0] += 1
+            return None
+
+        globals()["check_pdf"] = _counting
+        try:
+            check_cached([_f_pdf], use_cache=True)
+            check_cached([_f_pdf], use_cache=True)
+            ok &= _t0("[cache] unchanged PDF hits cache on second run", _calls[0] == 1)
+            check_cached([_f_pdf], use_cache=False)
+            ok &= _t0("[cache] use_cache=False bypasses cache", _calls[0] == 2)
+            _f_kb.write_text("v2", encoding="utf-8")
+            check_cached([_f_pdf], use_cache=True)
+            ok &= _t0("[cache] changing 00-facts.md invalidates cache", _calls[0] == 3)
+            _d5 = Path(_td3) / "applications" / "northwind-nurse" / "resume"
+            _d5.mkdir(parents=True)
+            (_d5 / "resume.html").write_text("<p>x</p>", encoding="utf-8")
+            (_d5 / "sample-resume.pdf").write_bytes(b"pdf-bytes")
+            _orig_trace, _orig_is = globals()["tailoring_trace"], globals()["is_dossier_resume"]
+            globals()["tailoring_trace"] = lambda _s, **_k: (["tailoring trace: a line changed with no row"], [])
+            globals()["is_dossier_resume"] = lambda _s: True
+            try:
+                _got = check_cached([_d5 / "sample-resume.pdf"], use_cache=False)
+            finally:
+                globals()["tailoring_trace"], globals()["is_dossier_resume"] = _orig_trace, _orig_is
+            ok &= _t0("[trace] an unrecorded change fails even when a PDF sits beside the HTML",
+                      bool(_got[0]) and _got[0].is_fail())
+        finally:
+            globals()["check_pdf"] = _orig_check
+            CACHE, FACTS = _saved_cache, _saved_facts
+
+    return ok
+
+
+# Result cache: reuse PDF verdicts only while path, mtime, size, gate, canon, config, and 00-facts
+# are unchanged. Pass --no-cache to re-check every file.
+CACHE = REPO / ".claude" / "tmp" / "resume_gate_cache.json"
+
+
+def _salt() -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for p in (Path(__file__).resolve(), REPO / "scripts" / "canon.py",
+              REPO / "scripts" / "config.py", FACTS):
+        try:
+            h.update(p.read_bytes())
+        except OSError:
+            h.update(b"missing:" + str(p).encode())
+    return h.hexdigest()
+
+
+def _load_cache(salt: str) -> dict:
+    import json
+    try:
+        c = json.loads(CACHE.read_text(encoding="utf-8"))
+        return c.get("files", {}) if c.get("salt") == salt else {}
+    except Exception:
+        return {}
+
+
+def _save_cache(salt: str, files: dict) -> None:
+    import json, os, tempfile as _tf
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = _tf.mkstemp(dir=str(CACHE.parent), prefix=".resume_gate_cache-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"salt": salt, "files": files}, f)
+        os.replace(tmp, CACHE)
+    except Exception:
+        pass
+
+
+def check_cached(paths: list[Path], use_cache: bool = True) -> list[Finding | None]:
+    """Run check_pdf/check_html over `paths`, reusing unchanged PDF verdicts when `use_cache`."""
+    salt = _salt() if use_cache else ""
+    old = _load_cache(salt) if use_cache else {}
+    new: dict = {}
+    out: list[Finding | None] = []
+    for p in paths:
+        if p.suffix.lower() == ".html":
+            out.append(check_html(p))
+            continue
+        try:
+            st = p.stat()
+            key = f"{p.resolve()}|{st.st_mtime_ns}|{st.st_size}"
+        except OSError:
+            key = None
+        hit = old.get(key) if key else None
+        if hit is not None:
+            f = Finding(**hit["f"]) if hit["f"] else None
+        else:
+            f = check_pdf(p)
+        if key:
+            new[key] = {"f": ({"path": f.path, "problems": f.problems,
+                               "advisories": f.advisories, "open_items": f.open_items}
+                              if f else None)}
+        out.append(f)
+    if use_cache:
+        _save_cache(salt, new)
+    # a dossier's changed-lines check reads resume.html, so it runs beside the PDF's page check too
+    seen = {p.resolve() for p in paths if p.suffix.lower() == ".html"}
+    for i, p in enumerate(paths):
+        src = p.parent / "resume.html"
+        if p.suffix.lower() != ".pdf" or src.resolve() in seen or not src.is_file() or not is_dossier_resume(src):
+            continue
+        seen.add(src.resolve())
+        hard, adv = tailoring_trace(src)
+        if hard or adv:
+            f = out[i] or Finding(str(p.relative_to(REPO)) if p.is_relative_to(REPO) else str(p), [])
+            f.problems, f.advisories = list(f.problems) + hard, list(f.advisories) + adv
+            out[i] = f
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -1123,8 +2119,7 @@ def main(argv: list[str]) -> int:
     if not paths:
         print("no résumé PDFs found")
         return 2
-    findings = [f for f in ((check_html(p) if p.suffix.lower() == ".html" else check_pdf(p))
-                            for p in paths) if f]
+    findings = [f for f in check_cached(paths, "--no-cache" not in argv) if f]
     hard = [f for f in findings if f.is_fail()]
     advisory = [f for f in findings if f.advisories and not f.is_fail()]
     opened = [f for f in findings if f.open_items and not f.is_fail()]
@@ -1139,15 +2134,14 @@ def main(argv: list[str]) -> int:
         return 3
     if not hard:
         if advisory:
-            print(f"{len(advisory)} résumé(s) carry a page-fill ADVISORY (a near-miss of the "
-                  f"floor), NOT a failure:")
+            print(f"{len(advisory)} résumé(s) carry an ADVISORY, not a failure:")
             for f in advisory[:8]:
-                print(f"  {f.path}: {f.advisories[0][:90]}")
+                print(f"  {f.path}: {f.advisories[0]}")
             if len(advisory) > 8:
                 print(f"  ...and {len(advisory) - 8} more")
             print()
-        print(f"CLEAN: all {len(paths)} résumé(s) are one full page with the current employer "
-              f"listed{' (page-fill advisories above are not failures)' if advisory else ''}.")
+        print(f"CLEAN: all {len(paths)} résumé(s) are one page with the current employer "
+              f"listed{'; the advisories above say what to look at' if advisory else ' and the page filled'}.")
         return 0
     print(f"{len(hard)} RÉSUMÉ(S) WASTING THE PAGE OR MISSING THE CURRENT JOB:\n")
     for f in hard:

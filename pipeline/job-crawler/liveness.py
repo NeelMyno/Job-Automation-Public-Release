@@ -46,16 +46,29 @@ from pathlib import Path
 
 import crawl  # sibling module (same dir, on sys.path): reuse fetch(), strip_html(), UA (clean-room)
 import config_files  # sibling module: local_now(), the user's own date
+import http_util  # sibling module: shared HTTP reader (gzip, retries, curl fallback)
 
 HERE = Path(__file__).resolve().parent
 TRACKER = HERE.parent / "tracker.html"          # pipeline/tracker.html
 UA = crawl.UA
+fetch = crawl.fetch
 
-# The three public ATS board endpoints are IDENTICAL to crawl.py's fetchers (single source of truth
-# for the API shape; kept here as named templates so the ATS check is self-documenting).
+# Public ATS board endpoints matching crawl.py / ats_more.py.
 GH_API = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
 ASHBY_API = "https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
 LEVER_API = "https://api.lever.co/v0/postings/{slug}?mode=json"
+LEVER_EU_API = "https://api.eu.lever.co/v0/postings/{slug}?mode=json"
+GEM_API = "https://api.gem.com/job_board/v0/{slug}/job_posts/"
+RECRUITEE_API = "https://{slug}.recruitee.com/api/offers/"
+BREEZY_API = "https://{slug}.breezy.hr/json"
+PINPOINT_API = "https://{slug}.pinpointhq.com/postings.json"
+POLYMER_API = "https://api.polymer.co/v1/hire/organizations/{slug}/jobs"
+ATS_API = {
+    "greenhouse": GH_API, "ashby": ASHBY_API, "lever": LEVER_API, "lever_eu": LEVER_EU_API,
+    "gem": GEM_API, "recruitee": RECRUITEE_API, "breezy": BREEZY_API,
+    "pinpoint": PINPOINT_API, "polymer": POLYMER_API,
+}
+ATS_LABEL = {"lever_eu": "Lever EU"}
 
 # Closed-signal vocabulary for the HTTP text classifier. Two tiers, deliberately.
 #   STRONG: specific phrases that cannot plausibly sit on a LIVE job description. One hit -> dead.
@@ -104,6 +117,16 @@ UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 # other login-walled platform you rely on to this tuple rather than trying to automate it.
 AUTH_WALLED_HOSTS = ("linkedin.com",)
 
+# Eightfold detection by URL or page shape (no hardcoded employer host list). Eightfold pages
+# keep the full JD in HTML after a job closes and mark closure client-side, so HTML alone must
+# never return `live`. When a position id and domain are available, we query position_details.
+EIGHTFOLD_PID_RE = re.compile(r"/careers/job/(\d{6,})")
+EIGHTFOLD_API = "%s/api/pcsx/position_details?position_id=%s&domain=%s&hl=en"
+EIGHTFOLD_UNCERTAIN = "%s careers closes jobs client-side; verify in a browser"
+_EIGHTFOLD_HTML_RE = re.compile(
+    r"(?:/api/pcsx/|/api/apply/v2/|eightfold\.ai|position_details\?position_id=|\bpcsx\b)", re.I)
+_EIGHTFOLD_DOM_RE = re.compile(r'"domain"\s*:\s*"([a-z0-9.-]+\.[a-z]{2,})"', re.I)
+
 
 # 1) THE PURE CLASSIFIER  (no network: feed it strings; this is what test_liveness.py exercises)
 def _host(url):
@@ -111,6 +134,34 @@ def _host(url):
         return (urlparse(url).hostname or "").lower()
     except Exception:
         return ""
+
+
+def _eightfold_url_info(url):
+    """(api_base, domain, pid, label) when `url` matches an Eightfold posting URL shape
+    (/careers/job/<id>?domain=<dom>), else None."""
+    if not url:
+        return None
+    p = urlparse(url)
+    host = (p.hostname or "").lower()
+    if not host:
+        return None
+    m = EIGHTFOLD_PID_RE.search(p.path or "")
+    if not m:
+        return None
+    q = parse_qs(p.query)
+    dom = ((q.get("domain") or q.get("microsite") or [""])[0]).strip().lower()
+    if not dom:
+        return None
+    scheme = p.scheme if p.scheme in ("http", "https") else "https"
+    return (f"{scheme}://{host}", dom, m.group(1), host)
+
+
+def _is_eightfold_html(body):
+    return bool(body and _EIGHTFOLD_HTML_RE.search(body))
+
+
+def _is_eightfold_url(url):
+    return bool(url and EIGHTFOLD_PID_RE.search(urlparse(url).path or ""))
 
 
 def _clean_text(body):
@@ -192,7 +243,11 @@ def classify(status_code, final_url, body_text, *, original_url):
     if status_code is not None and status_code not in (200, 201, 202, 203, 204, 206):
         return "uncertain", "HTTP %s (blocked/transient, not evidence of closure)" % status_code
 
-    # 6. positive evidence the page is a live JD
+    # 6. positive evidence the page is a live JD (never for Eightfold URL/HTML shapes, which keep
+    #    the full JD in HTML after closure)
+    if _eightfold_url_info(original_url) or _eightfold_url_info(final_url) or _is_eightfold_html(body_text):
+        label = _host(final_url) or _host(original_url) or "Eightfold"
+        return "uncertain", EIGHTFOLD_UNCERTAIN % label
     if _looks_like_jd(text):
         return "live", "page reads as a live job description"
 
@@ -205,44 +260,70 @@ def classify(status_code, final_url, body_text, *, original_url):
 
 
 # 2) TARGET RESOLUTION  (URL -> which ATS, which board slug, which job id)
+def _host_is(h, domain):
+    return h == domain or h.endswith("." + domain)
+
+
 def detect_ats(url):
-    """Greenhouse / Ashby / Lever from the URL, or None. A company-hosted page carrying `gh_jid=`
-    is Greenhouse even though its host is the company's own domain (e.g. acme.example.com, globex.example.com)."""
+    """Supported ATS from the URL host, or None. Uses exact/subdomain host matching to avoid
+    spoofed domains (e.g. evil-lever.co). A company-hosted page with `gh_jid=` is Greenhouse."""
     h = _host(url)
     u = url or ""
-    if "ashbyhq.com" in h:
+    if _host_is(h, "ashbyhq.com"):
         return "ashby"
-    if "lever.co" in h:
+    if _host_is(h, "eu.lever.co"):
+        return "lever_eu"
+    if _host_is(h, "lever.co"):
         return "lever"
-    if "greenhouse.io" in h:
+    if h == "jobs.gem.com":
+        return "gem"
+    if h.endswith(".recruitee.com") and h.count(".") == 2:
+        return "recruitee"
+    if h.endswith(".breezy.hr") and h.count(".") == 2:
+        return "breezy"
+    if h.endswith(".pinpointhq.com") and h.count(".") == 2:
+        return "pinpoint"
+    if h == "jobs.polymer.co":
+        return "polymer"
+    if _host_is(h, "greenhouse.io"):
         return "greenhouse"
-    if "gh_jid=" in u or "greenhouse" in u:
+    if "gh_jid=" in u:
         return "greenhouse"
     return None
 
 
 def job_id_from_url(url, ats):
-    """The posting's own id from the URL (gh_jid / token / /jobs/<n> for Greenhouse; the UUID for
-    Ashby & Lever). None if it cannot be read; the caller then falls back to an HTTP check."""
+    """The posting's own id from the URL, or None if it cannot be read."""
     if ats == "greenhouse":
         m = GH_ID_RE.search(url or "")
         return m.group(1) if m else None
+    segs = [s for s in (urlparse(url or "").path or "").split("/") if s]
+    if ats in ("gem", "polymer"):
+        return segs[1].lower() if len(segs) >= 2 else None
+    if ats == "recruitee":
+        return segs[1].lower() if len(segs) >= 2 and segs[0] == "o" else None
+    if ats == "breezy":
+        m = re.match(r"([0-9a-f]{6,})(?:-|$)", segs[1], re.I) if len(segs) >= 2 and segs[0] == "p" else None
+        return m.group(1).lower() if m else None
     m = UUID_RE.search(url or "")
     return m.group(0).lower() if m else None
 
 
 def slug_from_url(url, ats):
-    """The board slug from the URL path, when present. Company-hosted Greenhouse pages
-    (acme.example.com/...?gh_jid=) do NOT carry the slug; that is resolved from the company via
-    boards.yaml instead (see resolve_target)."""
+    """The board slug from the URL path or subdomain, when present."""
     p = urlparse(url or "")
     h = _host(url)
     segs = [s for s in (p.path or "").split("/") if s]
-    if ats == "ashby" and "ashbyhq.com" in h and segs:
+    if ats == "ashby" and _host_is(h, "ashbyhq.com") and segs:
         return segs[0]
-    if ats == "lever" and "lever.co" in h and segs:
+    if ats in ("lever", "lever_eu") and _host_is(h, "lever.co") and segs:
         return segs[0]
-    if ats == "greenhouse" and "greenhouse.io" in h:
+    if ats in ("gem", "polymer") and segs:
+        return segs[0]
+    if ats in ("recruitee", "breezy", "pinpoint"):
+        sub = h.split(".")[0]
+        return sub if sub and sub != "www" else None
+    if ats == "greenhouse" and _host_is(h, "greenhouse.io"):
         q = parse_qs(p.query)
         if q.get("for"):                       # boards.greenhouse.io/embed/job_app?for=<slug>
             return q["for"][0]
@@ -288,12 +369,77 @@ def resolve_target(url, company=None, boards_map=None):
 
 
 # 3) THE CHECKS  (ATS board API, authoritative; and the HTTP fallback)
+def _job_list(ats, d):
+    if isinstance(d, list):
+        return d
+    if isinstance(d, dict):
+        for k in {"recruitee": ("offers",), "pinpoint": ("data",)}.get(ats, ("data", "jobs", "items", "results")):
+            if isinstance(d.get(k), list):
+                return d[k]
+    return None
+
+
+def _ids_of(ats, j):
+    out = set()
+    if ats == "recruitee":
+        if j.get("slug"):
+            out.add(str(j["slug"]).lower())
+        m = re.search(r"/o/([^/?#]+)", j.get("careers_url") or j.get("url") or "")
+        if m:
+            out.add(m.group(1).lower())
+        return out
+    for k in ("job_id", "id") if ats == "polymer" else ("id",):
+        if j.get(k) not in (None, ""):
+            out.add(str(j[k]).lower())
+    for k in ("absolute_url", "url", "path", "job_post_url", "careers_url"):
+        v = j.get(k) or ""
+        if not isinstance(v, str):
+            continue
+        m = UUID_RE.search(v)
+        if m:
+            out.add(m.group(0).lower())
+        if ats in ("gem", "polymer"):
+            seg = [x for x in urlparse(v).path.split("/") if x]
+            if len(seg) >= 2:
+                out.add(seg[-1].lower())
+    return out
+
+
+def _polymer_rest(api, first, jobs, timeout, max_pages=50):
+    """Polymer lists its jobs in pages. Returns (every job, None), or (what was read, why it is not all)."""
+    meta = first.get("meta") if isinstance(first, dict) else None
+    if not isinstance(meta, dict):
+        return jobs, None
+    jobs, page = list(jobs), 1
+    while meta.get("is_last") is not True:
+        page += 1
+        if page > max_pages:
+            return jobs, "Polymer board has more than %d pages: can't verify" % max_pages
+        try:
+            d = fetch("%s%spage=%d" % (api, "&" if "?" in api else "?", page), timeout=timeout)
+        except Exception as e:
+            return jobs, "Polymer board page %d failed (%s): can't verify" % (page, type(e).__name__)
+        more = _job_list("polymer", d)
+        if not more:
+            break
+        jobs += more
+        meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    count = first["meta"].get("count")
+    if isinstance(count, int) and len(jobs) < count:
+        return jobs, "Polymer board gave %d of its %d jobs: can't verify" % (len(jobs), count)
+    return jobs, None
+
+
+def _label(ats):
+    return ATS_LABEL.get(ats, ats.capitalize())
+
+
 def _fetch_ats_ids(ats, slug, timeout=25):
     """Return (all_ids, listed_ids, error). ids are strings, lowercased for uuids. On any fetch
     error return ([], [], reason) so the caller reports `uncertain`, never `dead`, off a failure."""
-    api = {"greenhouse": GH_API, "ashby": ASHBY_API, "lever": LEVER_API}[ats].format(slug=slug)
+    api = ATS_API[ats].format(slug=slug)
     try:
-        d = crawl.fetch(api, timeout=timeout)
+        d = fetch(api, timeout=timeout)
     except urllib.error.HTTPError as e:
         note = "board '%s' not found (HTTP 404)" % slug if e.code == 404 else "board HTTP %s" % e.code
         return [], [], "%s %s: can't verify" % (ats, note)
@@ -301,28 +447,44 @@ def _fetch_ats_ids(ats, slug, timeout=25):
         return [], [], "%s board fetch failed: %s" % (ats, type(e).__name__)
 
     all_ids, listed_ids = set(), set()
+    if ats in ("greenhouse", "ashby") and not (isinstance(d, dict) and isinstance(d.get("jobs"), list)):
+        return [], [], "%s board answered in an unexpected shape: can't verify" % ats
     if ats == "greenhouse":
         for j in d.get("jobs", []):
             jid = str(j.get("id"))
             all_ids.add(jid)
-            # belt-and-suspenders: also take the id embedded in the posting URL
             m = GH_ID_RE.search(j.get("absolute_url", "") or "")
             if m:
                 all_ids.add(m.group(1))
-        listed_ids = set(all_ids)                     # Greenhouse has no unlisted-but-present state
+        listed_ids = set(all_ids)
     elif ats == "ashby":
         for j in d.get("jobs", []):
             jid = (j.get("id") or "").lower()
             if not jid:
                 continue
             all_ids.add(jid)
-            if j.get("isListed") is not False:        # isListed True or missing == publicly listed
+            if j.get("isListed") is not False:
                 listed_ids.add(jid)
-    else:  # lever -> a bare list of postings
-        for j in (d if isinstance(d, list) else []):
+    elif ats in ("lever", "lever_eu"):
+        if not isinstance(d, list):
+            return [], [], "%s board answered in an unexpected shape: can't verify" % ats
+        for j in d:
             jid = (j.get("id") or "").lower()
             if jid:
                 all_ids.add(jid)
+        listed_ids = set(all_ids)
+    else:
+        jobs = _job_list(ats, d)
+        if jobs is None:
+            return [], [], "%s board answered in an unexpected shape: can't verify" % _label(ats)
+        if ats == "polymer":
+            jobs, why = _polymer_rest(api, d, jobs, timeout)
+            if why:
+                return [], [], why
+        for j in jobs:
+            if not isinstance(j, dict):
+                continue
+            all_ids.update(_ids_of(ats, j))
         listed_ids = set(all_ids)
     return all_ids, listed_ids, None
 
@@ -341,7 +503,7 @@ def check_ats(ats, slug, job_id, cache=None, timeout=25):
         return "uncertain", err
 
     jid = job_id.lower()
-    label = ats.capitalize()
+    label = _label(ats)
     if ats == "ashby":
         if jid in listed_ids:
             return "live", "listed on the %s board" % label
@@ -354,15 +516,19 @@ def check_ats(ats, slug, job_id, cache=None, timeout=25):
 
 
 def http_probe(url, timeout=20, max_bytes=800_000):
-    """Plain GET that follows redirects. Returns (status, final_url, body, error).
-    A 404/410 arrives as an HTTPError, which IS a readable response (code + url + body), so we use
-    it rather than treating it as a failure. A real network failure returns error set (-> uncertain)."""
+    """Plain GET via http_util.read_url (gzip, retries, curl fallback). Returns (status, final_url, body, error)."""
     req = urllib.request.Request(
         url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*"})
+    final_holder = [url]
+
+    def _open(r, timeout):
+        resp = urllib.request.urlopen(r, timeout=timeout)
+        final_holder[0] = resp.geturl() or url
+        return resp
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            status = getattr(r, "status", None) or r.getcode()
-            return status, r.geturl(), r.read(max_bytes).decode("utf-8", "replace"), None
+        body = http_util.read_url(req, timeout=timeout, tries=2, opener=_open)
+        return 200, final_holder[0], body[:max_bytes], None
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -372,8 +538,57 @@ def http_probe(url, timeout=20, max_bytes=800_000):
         return e.code, (getattr(e, "url", None) or url), body, None
     except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
         return None, url, "", "%s: %s" % (type(e).__name__, str(getattr(e, "reason", e))[:80])
-    except Exception as e:  # never let one bad URL crash a --tracker sweep (crawl.py's resilience)
+    except Exception as e:
         return None, url, "", "%s: %s" % (type(e).__name__, str(e)[:80])
+
+
+def classify_eightfold(status_code, body, pid, label="Eightfold"):
+    """Pure decision for the Eightfold position_details JSON response."""
+    unsure = EIGHTFOLD_UNCERTAIN % label
+    try:
+        d = json.loads(body or "")
+    except Exception:
+        d = None
+    if not isinstance(d, dict):
+        return "uncertain", "%s (position API gave HTTP %s, unreadable answer)" % (unsure, status_code)
+    data = d.get("data") or {}
+    err = d.get("error") if isinstance(d.get("error"), dict) else {}
+    msg = str(err.get("message") or "")
+    if status_code == 200 and isinstance(data, dict) and str(data.get("id")) == str(pid):
+        return "live", "%s position API lists job %s as open" % (label, data.get("displayJobId") or pid)
+    if status_code == 404 and "position not found" in msg.lower():
+        return "dead", "%s position API: 'Position not found' (job closed)" % label
+    return "uncertain", "%s (position API gave HTTP %s)" % (unsure, status_code)
+
+
+def check_eightfold(url, timeout=20, domain=None):
+    """Ask the Eightfold position_details API using URL shape (and optional detected domain)."""
+    info = _eightfold_url_info(url)
+    if info:
+        base, dom, pid, label = info
+    else:
+        p = urlparse(url or "")
+        host = (p.hostname or "").lower()
+        m = EIGHTFOLD_PID_RE.search(p.path or "")
+        if not host or not m or not domain:
+            return "uncertain", EIGHTFOLD_UNCERTAIN % (host or "Eightfold") + " (no position id or domain in URL)"
+        scheme = p.scheme if p.scheme in ("http", "https") else "https"
+        base, dom, pid, label = f"{scheme}://{host}", domain, m.group(1), host
+    req = urllib.request.Request(EIGHTFOLD_API % (base, pid, dom),
+                                 headers={"User-Agent": UA, "Accept": "application/json"})
+    try:
+        body = http_util.read_url(req, timeout=timeout, tries=2)
+        status = 200
+    except urllib.error.HTTPError as e:
+        status, body = e.code, ""
+        try:
+            body = e.read(400_000).decode("utf-8", "replace")
+        except Exception:
+            pass
+    except Exception as e:
+        return "uncertain", "%s (could not fetch the position API: %s)" % (
+            EIGHTFOLD_UNCERTAIN % label, type(e).__name__)
+    return classify_eightfold(status, body, pid, label)
 
 
 def check_url(url, company=None, boards_map=None, cache=None, timeout=20):
@@ -385,12 +600,18 @@ def check_url(url, company=None, boards_map=None, cache=None, timeout=20):
     host = _host(url)
     if any(host == h or host.endswith("." + h) for h in AUTH_WALLED_HOSTS):
         return "uncertain", "an auth-walled platform: verify by hand"
+    if _eightfold_url_info(url):
+        return check_eightfold(url, timeout=timeout)
     tgt = resolve_target(url, company, boards_map)
     if tgt:
         return check_ats(*tgt, cache=cache, timeout=max(timeout, 25))
     status, final, body, err = http_probe(url, timeout=timeout)
     if err:
         return "uncertain", "could not fetch: %s" % err
+    if _is_eightfold_html(body) and _is_eightfold_url(final or url):
+        m_dom = _EIGHTFOLD_DOM_RE.search(body or "")
+        if m_dom:
+            return check_eightfold(final or url, timeout=timeout, domain=m_dom.group(1))
     return classify(status, final, body, original_url=url)
 
 
@@ -420,10 +641,14 @@ _ROW_RE = re.compile(r'^\s*\{co:"')
 
 
 def _field(line, key):
-    """Read a double-quoted field off a single row line. Returns None for `key:null` / absent.
-    Safe because tracker string values never contain a literal `"` (they use single quotes)."""
-    m = re.search(key + r':"((?:[^"])*)"', line)
-    return m.group(1) if m else None
+    """Read a double-quoted field off one row. Returns None for `key:null` / absent."""
+    m = re.search(r"(?<![\w\"])" + key + r':("(?:[^"\\]|\\.)*")', line)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return m.group(1)[1:-1]
 
 
 def find_app_block(lines):
@@ -435,9 +660,21 @@ def find_app_block(lines):
     return (start, end) if end is not None else None
 
 
+def _row_text(lines, i, end):
+    """The whole row that opens on line `i`: crawl.py writes a row over several lines, a person often on one.
+    Ends on the line where its braces close; quoted text is skipped. None when it never closes."""
+    depth = 0
+    for j in range(i, end):
+        for part in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}]', lines[j]):
+            depth += {"{": 1, "}": -1}.get(part.group(0), 0)
+        if depth <= 0:
+            return "\n".join(lines[i:j + 1])
+    return None
+
+
 def parse_applications(text):
-    """List of {idx, line, co, role, status, url} for every APPLICATIONS row. `idx` is the line
-    index into text.split('\\n'), so a safe writer can target exactly that line."""
+    """List of {idx, line, co, role, status, url} for every APPLICATIONS row. `idx` is the index into
+    text.split('\\n') of the line the row opens on; `line` is the whole row, however many lines it takes."""
     lines = text.split("\n")
     block = find_app_block(lines)
     if not block:
@@ -445,9 +682,9 @@ def parse_applications(text):
     start, end = block
     rows = []
     for i in range(start + 1, end):
-        line = lines[i]
-        if not _ROW_RE.match(line):
+        if not _ROW_RE.match(lines[i]):
             continue
+        line = _row_text(lines, i, end) or lines[i]
         rows.append(dict(
             idx=i, line=line,
             co=_field(line, "co") or "", role=_field(line, "role") or "",
@@ -462,18 +699,19 @@ def set_liveness_on_line(line, verdict, checked):
     any prior liveness/checked is stripped first, so re-running never duplicates. Returns None if
     the line is not a well-formed single-row object (caller then leaves it untouched).
 
-    Safe because every tracker row is ONE physical line whose only `}`/`"` are structural (verified:
-    zero interior braces, zero escaped quotes in the array), so the last `}` is the row's closer."""
+    `line` is one whole row (one line or several), so its last `}` is the row's closer."""
     line = re.sub(r',\s*liveness:"[^"]*"', "", line)
     line = re.sub(r',\s*checked:"[^"]*"', "", line)
     m = re.match(r'^(?P<body>.*\})(?P<tail>,?\s*)$', line, re.S)
     if not m:
         return None
-    inner = m.group("body")[:-1].rstrip()          # everything up to (not incl.) the closing brace
+    body = m.group("body")[:-1]                    # everything up to (not incl.) the closing brace
+    inner = body.rstrip()
+    gap = "\n" + body[len(inner):].rpartition("\n")[2] if "\n" in body[len(inner):] else ""  # a brace on its own line stays there
     if inner.endswith(","):
         inner = inner[:-1]
     add = ', liveness:"%s", checked:"%s"' % (verdict, checked)
-    return inner + add + "}" + m.group("tail")
+    return inner + add + gap + "}" + m.group("tail")
 
 
 def rewrite_tracker(text, updates, checked):
@@ -488,12 +726,16 @@ def rewrite_tracker(text, updates, checked):
         return text, "APPLICATIONS block not found: NOT written"
 
     before_co = text.count('co:"')
+    rows = parse_applications(text)
+    touched = {i for i, r in enumerate(rows) if r["idx"] in updates}
     new_text = text
     changed = 0
     for idx, verdict in updates.items():
-        old = lines[idx]
-        if not _ROW_RE.match(old):
+        if not _ROW_RE.match(lines[idx]):
             return text, "line %d is not a row: NOT written" % idx
+        old = _row_text(lines, idx, block[1])
+        if old is None:
+            return text, "the row on line %d never closes: NOT written" % idx
         new = set_liveness_on_line(old, verdict, checked)
         if new is None:
             return text, "could not safely rewrite line %d: NOT written" % idx
@@ -512,7 +754,8 @@ def rewrite_tracker(text, updates, checked):
         "one APPLICATIONS marker": new_text.count(_APP_START) == 1,
         "NETWORK array intact": new_text.count("const NETWORK = [") == text.count("const NETWORK = ["),
         "row count unchanged": new_text.count('co:"') == before_co,
-        "line count unchanged": len(new_text.split("\n")) == len(lines),
+        "other rows untouched": [r["line"] for i, r in enumerate(parse_applications(new_text)) if i not in touched]
+                                == [r["line"] for i, r in enumerate(rows) if i not in touched],
         "array closer present": "\n];" in new_text,
     }
     bad = [name for name, ok in checks.items() if not ok]

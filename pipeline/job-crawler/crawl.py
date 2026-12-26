@@ -3,12 +3,14 @@
 Job crawler.
 
 Pulls REAL postings from three kinds of free source, for any role in any industry:
-  1. companies' public ATS boards (Greenhouse / Lever / Ashby / Workday / SmartRecruiters /
-     Workable), listed in boards.yaml. You don't hand-list these: discover.py finds them
-     (`discover.py --sweep` harvests thousands of boards and keeps the ones hiring for your titles);
-  2. free job APIs (Himalayas, Jobicy, Remotive, Remote OK, and USAJOBS with a free key), set up in
-     sources.yaml, each fetched politely within its own terms (see sources.py);
-  3. the monthly Hacker News "Ask HN: Who is hiring?" thread.
+  1. companies' public ATS boards (Greenhouse, Lever US/EU, Ashby, Workday, SmartRecruiters,
+     Workable, BambooHR, Rippling, Gem, Recruitee, Breezy, Pinpoint, Polymer, plus Eightfold, Oracle
+     Recruiting Cloud and Phenom via discover.py --urls), listed in boards.yaml. You don't hand-list
+     these: discover.py finds them (`discover.py --sweep` harvests thousands of boards and keeps
+     the ones hiring for your titles);
+  2. free job APIs (Himalayas, Jobicy, Remotive, Remote OK, USAJOBS with a free key, and optional
+     HN Jobs), set up in sources.yaml, each fetched politely within its own terms (see sources.py);
+  3. the monthly Hacker News "Ask HN: Who is hiring?" thread(s).
 It filters all of them the same way, to your own target roles
 (configured in filters.yaml), DROPS hard blockers you define (e.g. a license you don't hold or a
 citizenship requirement, if any apply to you), FLAGS soft "won't sponsor" postings (kept, not dropped, by default;
@@ -37,17 +39,22 @@ Usage:
   python3 crawl.py --no-api         # skip the job APIs in sources.yaml
   python3 crawl.py --hide-no-sponsor# drop the "won't sponsor" postings too (default: keep + flag)
 """
-import json, sys, argparse, re, html, urllib.request, urllib.error
+import json, sys, argparse, inspect, re, html, threading, time, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from http_util import read_url, UA  # sibling module: gzip, retry, the shared User-Agent
+from http_util import read_url, UA, OutOfTime, reset_cookies  # sibling module: gzip, retry, shared UA
+import comp  # sibling module: honest pay extraction
+import ats_more  # sibling module: BambooHR, Rippling, Gem, Recruitee, Breezy, Pinpoint, Polymer
+import enterprise  # sibling module: Eightfold, Oracle Recruiting Cloud, Phenom (--urls only)
 import hn  # sibling module: the HN "Who's Hiring" collector (same dir, on sys.path)
 import sources as api_sources  # sibling module: the free job APIs configured in sources.yaml
 import locations  # sibling module: the location rule crawl.py and discover.py share
 import titles  # sibling module: the title rule crawl.py and discover.py share
 import config_files  # sibling module: reads the settings files, with plain errors
 from locations import _block_re, location_ok  # noqa: F401  (kept importable from crawl.py)
+
+Postings = ats_more.Postings
 
 HERE = Path(__file__).resolve().parent
 FEED = HERE.parent / "job-feed.md"        # pipeline/job-feed.md
@@ -81,17 +88,17 @@ def plain_failure(reason):
     return re.sub(r"JSONDecodeError[^;]*", NOT_DATA, reason)
 
 
-def fetch(url, timeout=25):
+def fetch(url, timeout=25, deadline=None, retry_429=True, retry_5xx=True):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    return json.loads(read_url(req, timeout))
+    return json.loads(read_url(req, timeout, deadline=deadline, retry_429=retry_429, retry_5xx=retry_5xx))
 
 
-def fetch_post(url, body, timeout=25):
+def fetch_post(url, body, timeout=25, deadline=None):
     """POST a JSON body, parse a JSON response. Workday's public jobs API is POST-only."""
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={
         "User-Agent": UA, "Accept": "application/json", "Content-Type": "application/json"})
-    return json.loads(read_url(req, timeout))
+    return json.loads(read_url(req, timeout, deadline=deadline, retry_429=True, retry_5xx=True))
 
 
 def strip_html(s):
@@ -103,75 +110,276 @@ def strip_html(s):
 
 def parse_ts(v):
     """ISO-8601 string, or ms-epoch int/str (Lever). Returns tz-aware UTC datetime or None."""
-    if v is None:
-        return None
+    return ats_more.parse_ts(v)
+
+
+def _posting(company, ats, board, ext_id, title, location, url, posted_at, remote, description,
+             posted_approx=False, pay=None):
+    return ats_more.make_posting(company, ats, board, ext_id, title, location, url, posted_at,
+                                 remote, description, posted_approx=posted_approx, pay=pay)
+
+
+GLOBAL_ID_ATS = {"greenhouse", "ashby", "lever", "smartrecruiters", "rippling", "hn",
+                 "himalayas", "jobicy", "hn_jobs"}
+AGGREGATOR_SOURCES = set(api_sources.LABELS) | {"hn"}
+_UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_LOCALE_RE = re.compile(r"^[a-z]{2}(-[A-Za-z]{2,4})?$")
+
+
+def role_key(p):
+    """Stable identity across sources: '<ats>:<ext_id>' for global-id ATSes, else
+    '<ats>:<board>:<ext_id>'. Falls back to URL when ext_id is absent."""
+    ats = p.get("ats") or p.get("source") or "ats"
+    ident = p.get("ext_id") or p.get("url") or ""
+    if ats in GLOBAL_ID_ATS and p.get("ext_id"):
+        return f"{ats}:{ident}"
+    return f"{ats}:{p.get('board') or ''}:{ident}"
+
+
+def employer_identity(url):
+    """(ats, board, ext_id) for a public job URL on an ATS this crawler reads directly, else None."""
     try:
-        if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()):
-            return datetime.fromtimestamp(int(v) / 1000, tz=timezone.utc)
-        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-    except Exception:
+        u = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
         return None
+    host = (u.hostname or "").lower()
+    segs = [x for x in u.path.split("/") if x]
+    q = urllib.parse.parse_qs(u.query)
+    if host == "greenhouse.io" or host.endswith(".greenhouse.io"):
+        if len(segs) >= 3 and segs[-2] == "jobs" and segs[-1].isdigit():
+            return ("greenhouse", segs[-3] if segs[-3] != "embed" else "", segs[-1])
+        tok = (q.get("token") or [""])[0]
+        if tok.isdigit():
+            return ("greenhouse", (q.get("for") or [""])[0], tok)
+    gh = (q.get("gh_jid") or [""])[0]
+    if gh.isdigit():
+        return ("greenhouse", "", gh)
+    if host == "jobs.ashbyhq.com" and len(segs) >= 2 and re.fullmatch(_UUID_RE, segs[1]):
+        return ("ashby", segs[0], segs[1])
+    if host in ("jobs.lever.co", "jobs.eu.lever.co") and len(segs) >= 2 and re.fullmatch(_UUID_RE, segs[1]):
+        board = f"eu/{segs[0]}" if host == "jobs.eu.lever.co" else segs[0]
+        return ("lever", board, segs[1])
+    if host == "apply.workable.com" and len(segs) >= 3 and segs[1] == "j":
+        return ("workable", segs[0], segs[2])
+    if host in ("jobs.smartrecruiters.com", "careers.smartrecruiters.com") and len(segs) >= 2:
+        m = re.match(r"(\d+)", segs[1])
+        if m:
+            return ("smartrecruiters", segs[0], m.group(1))
+    got = ats_more.identity(url) or enterprise.identity(url)
+    if got:
+        return got
+    m = re.fullmatch(r"([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com", host)
+    if m and not u.query:
+        if segs and _LOCALE_RE.match(segs[0]) and len(segs) > 1 and segs[1] != "job":
+            segs = segs[1:]
+        if len(segs) >= 3 and segs[1] == "job":
+            return ("workday", f"{m.group(1)}/{m.group(2)}/{segs[0]}", "/" + "/".join(segs[1:]))
+    return None
 
 
-# per-provider fetch + normalize -> {company,title,location,url,posted_at,remote,description}
-def from_greenhouse(company, slug):
-    d = fetch(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
-    out = []
-    for j in d.get("jobs", []):
+def _company_key(name):
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
+# per-provider fetch + normalize -> Postings of normalized posting dicts
+def from_greenhouse(company, slug, F=None, deadline=None):
+    """Two-step fetch: list with ?pay_transparency=true, then detail JSON only for title hits."""
+    d = fetch(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?pay_transparency=true", deadline=deadline)
+    out = Postings()
+    jobs = [j for j in d.get("jobs", [])] if isinstance(d, dict) else []
+    hits = [j.get("id") for j in jobs if j.get("id") is not None and ats_more.wanted(j.get("title"), F)]
+    bodies = ats_more.fetch_details(
+        hits, lambda jid: fetch(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{jid}", deadline=deadline),
+        out, "greenhouse")
+    for j in jobs:
         loc = j.get("location") or {}
-        out.append(dict(company=company, title=(j.get("title") or "").strip(),
-                        location=(loc.get("name") if isinstance(loc, dict) else str(loc)) or "",
-                        url=j.get("absolute_url", ""),
-                        # first_published is the TRUE publish time. updated_at bumps on ANY edit, so
-                        # an old job edited today would read as fresh. Prefer first_published.
-                        posted_at=parse_ts(j.get("first_published") or j.get("updated_at")),
-                        remote=None, description=strip_html(j.get("content", ""))))
+        detail = bodies.get(j.get("id")) or {}
+        body = strip_html(html.unescape(detail.get("content") or "")) if isinstance(detail, dict) else ""
+        # first_published is the TRUE publish time. updated_at bumps on ANY edit.
+        out.append(_posting(company, "greenhouse", slug, j.get("id"), j.get("title"),
+                            (loc.get("name") if isinstance(loc, dict) else str(loc)) or "",
+                            j.get("absolute_url", ""),
+                            parse_ts(j.get("first_published") or j.get("updated_at")),
+                            None, body, pay=comp.greenhouse_pay(j.get("pay_input_ranges"))))
     return out
 
 
-def from_ashby(company, slug):
-    d = fetch(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
-    out = []
+def from_ashby(company, slug, F=None, deadline=None):
+    d = fetch(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true", deadline=deadline)
+    out = Postings()
     for j in d.get("jobs", []):
         if j.get("isListed") is False:
             continue
-        out.append(dict(company=company, title=(j.get("title") or "").strip(),
-                        location=j.get("location", "") or "",
-                        url=j.get("jobUrl") or j.get("applyUrl", ""),
-                        posted_at=parse_ts(j.get("publishedAt")), remote=j.get("isRemote"),
-                        description=strip_html(j.get("descriptionHtml") or j.get("descriptionPlain", ""))))
+        out.append(_posting(company, "ashby", slug, j.get("id"), j.get("title"),
+                            j.get("location", "") or "",
+                            j.get("jobUrl") or j.get("applyUrl", ""),
+                            parse_ts(j.get("publishedAt")), j.get("isRemote"),
+                            strip_html(j.get("descriptionHtml") or j.get("descriptionPlain", "")),
+                            pay=comp.ashby_pay(j.get("compensation"))))
     return out
 
 
-def from_lever(company, slug):
-    d = fetch(f"https://api.lever.co/v0/postings/{slug}?mode=json")
-    out = []
+def lever_api(slug):
+    """Lever runs US and EU hosts. EU boards are stored as 'eu/<slug>' (jobs.eu.lever.co/<slug>)."""
+    if slug.startswith("eu/"):
+        return f"https://api.eu.lever.co/v0/postings/{slug[3:]}?mode=json"
+    return f"https://api.lever.co/v0/postings/{slug}?mode=json"
+
+
+def from_lever(company, slug, F=None, deadline=None):
+    d = fetch(lever_api(slug), deadline=deadline)
+    out = Postings()
     for j in (d if isinstance(d, list) else []):
         cat = j.get("categories") or {}
         loc = cat.get("location", "") or ""
-        out.append(dict(company=company, title=(j.get("text") or "").strip(), location=loc,
-                        url=j.get("hostedUrl") or j.get("applyUrl", ""),
-                        posted_at=parse_ts(j.get("createdAt")), remote=("remote" in loc.lower()),
-                        description=strip_html(j.get("descriptionPlain") or j.get("description", ""))))
+        out.append(_posting(company, "lever", slug, j.get("id"), j.get("text"), loc,
+                            j.get("hostedUrl") or j.get("applyUrl", ""),
+                            parse_ts(j.get("createdAt")), ("remote" in loc.lower()),
+                            strip_html(j.get("descriptionPlain") or j.get("description", "")),
+                            pay=comp.lever_pay(j.get("salaryRange"))))
     return out
 
 
-# Workday / SmartRecruiters / Workable: three more public ATS platforms beyond the GH/Lever/
-# Ashby core, useful because they host a different mix of employers (Workday in particular
-# skews toward large enterprises the other three rarely reach). Discovery only: none of these
-# list endpoints return the full JD body (fetch it from the posting URL yourself when you
-# tailor), and Workday's list API gives only a RELATIVE post date ("Posted 3 Days Ago"), so its
-# posted_at below is an APPROXIMATION, never exact. A wrong slug 404s and is reported like any
-# other bad slug, same as the three ATSes above.
-WORKDAY_MAX_PER_TERM = 60  # 3 pages of 20; Workday relevance-sorts, so title matches surface first
+# Workday host pacing (laptop-friendly shorter waits, one stderr line per pause)
+WORKDAY_PAGE = 20
+WORKDAY_MAX_PER_TERM = 2000
+WORKDAY_ATTEMPTS = 3
+WORKDAY_PACE = dict(in_flight=2, gap=0.5, min_gap=0.25, max_gap=15.0, cool=10.0, max_cool=60.0,
+                    close_after=3, max_pauses=5, steady_gap=3.0)
+
+
+class WorkdayBlocked(Exception):
+    """A Workday host kept answering 429, or was closed for this run after repeated 429s."""
+
+
+class HostPace:
+    """Per-host Workday pacer: bounds concurrency, backs off and logs one line to stderr on each
+    429 pause, and closes the host only when it refuses more requests than it answers."""
+
+    def __init__(self, host, in_flight=2, gap=0.5, min_gap=0.25, max_gap=15.0, cool=10.0, max_cool=60.0,
+                 close_after=3, max_pauses=5, steady_gap=3.0, clock=time.monotonic, on_pause=None):
+        self.host, self.in_flight, self.gap = host, in_flight, gap
+        self.min_gap, self.max_gap, self.cool0, self.cool, self.max_cool = min_gap, max_gap, cool, cool, max_cool
+        self.steady_gap, self.floor = steady_gap, min_gap
+        self.close_after, self.max_pauses, self.clock = close_after, max_pauses, clock
+        self.on_pause = on_pause
+        self.running, self.next_start, self.paused_until = 0, 0.0, 0.0
+        self.blocks_in_a_row, self.closed = 0, False
+        self.stats = dict(requests=0, answered=0, blocked=0)
+        self._cv = threading.Condition()
+        self._waiting = []
+        self._seq = 0
+
+    def _wait(self, timeout, deadline=None):
+        if deadline is not None:
+            left = deadline - self.clock()
+            if left <= 0:
+                raise OutOfTime("stopped at the crawl's time budget")
+            timeout = min(timeout, left)
+        self._cv.wait(timeout)
+
+    def start(self, priority=0, deadline=None):
+        with self._cv:
+            self._seq += 1
+            me = (priority, self._seq)
+            self._waiting.append(me)
+            try:
+                while True:
+                    if self.closed:
+                        raise WorkdayBlocked(f"{self.host} closed for this run after repeated 429 responses")
+                    now = self.clock()
+                    ready_at = max(self.next_start, self.paused_until)
+                    if min(self._waiting) == me and self.running < self.in_flight and now >= ready_at:
+                        break
+                    self._wait(max(0.05, ready_at - now) if now < ready_at else 1.0, deadline=deadline)
+            finally:
+                self._waiting.remove(me)
+                self._cv.notify_all()
+            self.running += 1
+            self.stats["requests"] += 1
+            self.next_start = self.clock() + self.gap
+
+    def done(self, outcome):
+        pause_msg = None
+        with self._cv:
+            self.running -= 1
+            if outcome == "answered":
+                self.stats["answered"] += 1
+                self.blocks_in_a_row = 0
+                self.cool = self.cool0
+                self.gap = max(self.floor, self.gap * 0.9)
+            elif outcome == "blocked" and self.clock() >= self.paused_until:
+                first = self.stats["blocked"] == 0
+                wait = self.cool
+                self.stats["blocked"] += 1
+                self.blocks_in_a_row += 1
+                self.paused_until = self.clock() + wait
+                self.cool = min(self.max_cool, self.cool * 2)
+                self.floor = min(self.max_gap, max(self.min_gap, self.steady_gap if first else self.floor * 1.5))
+                self.gap = min(self.max_gap, max(self.floor, self.gap * 2))
+                answered, blocked = self.stats["answered"], self.stats["blocked"]
+                if (answered == 0 and self.blocks_in_a_row >= self.close_after) or \
+                        (blocked >= self.max_pauses and answered < blocked):
+                    self.closed = True
+                pause_msg = f"workday {self.host} rate-limited; pausing {wait:.0f}s"
+            self._cv.notify_all()
+        if pause_msg and self.on_pause:
+            self.on_pause(pause_msg)
+
+
+_workday_paces = {}
+_workday_paces_lock = threading.Lock()
+
+
+def _stderr_pause(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def workday_pace(host):
+    with _workday_paces_lock:
+        p = _workday_paces.get(host)
+        if p is None:
+            p = _workday_paces[host] = HostPace(host, on_pause=_stderr_pause, **WORKDAY_PACE)
+        return p
+
+
+def reset_workday_paces():
+    """Fresh paces and an empty Workday cookie jar (a new crawl, or a test)."""
+    with _workday_paces_lock:
+        _workday_paces.clear()
+    reset_cookies()
+
+
+def workday_pace_report():
+    """{host: stats} for every Workday host touched this run."""
+    with _workday_paces_lock:
+        return {h: dict(p.stats, closed=p.closed, gap=round(p.gap, 2), floor=round(p.floor, 2))
+                for h, p in sorted(_workday_paces.items())}
+
+
+def workday_call(host, fn, priority=0, deadline=None):
+    """Run one Workday request `fn()` under its host's pace."""
+    pace = workday_pace(host)
+    for _ in range(WORKDAY_ATTEMPTS):
+        pace.start(priority=priority, deadline=deadline)
+        try:
+            d = fn()
+        except urllib.error.HTTPError as e:
+            pace.done("blocked" if e.code == 429 else "answered")
+            if e.code == 429:
+                continue
+            raise
+        except BaseException:
+            pace.done("failed")
+            raise
+        pace.done("answered")
+        return d
+    raise WorkdayBlocked(f"{host} answered 429 {WORKDAY_ATTEMPTS} times")
 
 
 def _workday_posted(text):
     """Workday's list API gives only RELATIVE text ('Posted Today', 'Posted 3 Days Ago', 'Posted 30+
-    Days Ago') -- never a real date. Convert to an APPROXIMATE tz-aware UTC datetime (best available
-    for recency ranking; the exact date lives on the job-detail page, not the list). None if
-    unparseable."""
+    Days Ago'). Convert to an APPROXIMATE tz-aware UTC datetime, or None if unparseable."""
     if not text:
         return None
     t = text.lower()
@@ -189,84 +397,191 @@ def _workday_posted(text):
     return None
 
 
-def from_workday(company, slug, terms):
-    """Workday. slug is COMPOUND: 'tenant/host/site' (e.g. 'acme/wd5/external_careers'). Read a
-    company's careers URL for all three: https://<tenant>.<host>.myworkdayjobs.com/<site>. The jobs
-    API is POST-only and, unlike Greenhouse/Lever/Ashby, has no "list the whole board" mode -- it
-    requires a search string per call, so `terms` (your own filters.yaml `include_titles`) is POSTed
-    one term at a time and the results de-duped. Returns relative post dates (approximated) and no
-    JD body (fetch that later). A wrong tenant/host/site 404s and is reported like any bad slug."""
+def from_workday(company, slug, terms, F=None, relevance_stop=True, deadline=None):
+    """Workday. slug is 'tenant/host/site'. Paginates up to WORKDAY_MAX_PER_TERM per term with
+    relevance stop, paces per host, and fetches detail pages for title hits (exact startDate and JD body)."""
     parts = [p for p in slug.split("/") if p]
     if len(parts) != 3:
         raise ValueError(f"workday slug must be 'tenant/host/site', got '{slug}'")
     tenant, host, site = parts
     base = f"https://{tenant}.{host}.myworkdayjobs.com"
     api = f"{base}/wday/cxs/{tenant}/{site}/jobs"
-    out, seen = [], set()
-    for term in terms:
-        offset = 0
-        while offset < WORKDAY_MAX_PER_TERM:
-            d = fetch_post(api, {"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": term})
-            jp = d.get("jobPostings", []) if isinstance(d, dict) else []
-            if not jp:
-                break
-            for j in jp:
+    out, seen = Postings(), set()
+    answered, stopped_by = False, None
+
+    def page(term, offset):
+        d = workday_call(host, lambda: fetch_post(
+            api, {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": offset, "searchText": term},
+            deadline=deadline), deadline=deadline)
+        if not isinstance(d, dict):
+            raise ValueError(f"workday '{term}' offset {offset}: not a JSON object")
+        return d
+
+    def hits(d):
+        return sum(1 for j in d.get("jobPostings", []) if ats_more.wanted(j.get("title"), F))
+
+    def keep(pages):
+        for d in pages:
+            for j in d.get("jobPostings", []):
                 path = (j.get("externalPath") or "").strip()
                 if not path or path in seen:
                     continue
                 seen.add(path)
-                out.append(dict(company=company, title=(j.get("title") or "").strip(),
-                                location=(j.get("locationsText") or "").strip(),
-                                url=f"{base}/{site}{path}",
-                                posted_at=_workday_posted(j.get("postedOn")), posted_approx=True,
-                                remote=None, description=""))
-            offset += 20
+                out.append(_posting(company, "workday", slug, path, j.get("title"),
+                                    (j.get("locationsText") or "").strip(), f"{base}/{site}{path}",
+                                    _workday_posted(j.get("postedOn")), None, "", posted_approx=True))
+
+    for term in terms:
+        pages = []
+        try:
+            first = page(term, 0)
+            pages.append(first)
+            answered = True
+            total = first.get("total") if isinstance(first.get("total"), int) else None
+            if first.get("jobPostings") and relevance_stop and F is not None:
+                offset, stopped = WORKDAY_PAGE, None
+                end = min(total if total is not None else WORKDAY_MAX_PER_TERM, WORKDAY_MAX_PER_TERM)
+                while offset < end:
+                    pages.append(page(term, offset))
+                    d = pages[-1]
+                    if not d.get("jobPostings"):
+                        break
+                    if len(d["jobPostings"]) == WORKDAY_PAGE and hits(d) == 0:
+                        stopped = offset + WORKDAY_PAGE
+                        break
+                    offset += WORKDAY_PAGE
+                else:
+                    if total is None or total > WORKDAY_MAX_PER_TERM:
+                        stopped = end
+                if stopped is not None and (total is None or stopped < total):
+                    out.partial.append(f"relevance-stop: '{term}' read {stopped} of "
+                                       f"{total if total is not None else 'unknown'} results")
+            elif first.get("jobPostings"):
+                end = min(total, WORKDAY_MAX_PER_TERM) if total is not None else WORKDAY_MAX_PER_TERM
+                cut = total is None or total > WORKDAY_MAX_PER_TERM
+                offset = WORKDAY_PAGE
+                while offset < end:
+                    pages.append(page(term, offset))
+                    if total is None and not pages[-1].get("jobPostings"):
+                        cut = False
+                        break
+                    offset += WORKDAY_PAGE
+                if cut:
+                    out.partial.append(f"'{term}': read {min(len(pages) * WORKDAY_PAGE, WORKDAY_MAX_PER_TERM)} of "
+                                       f"{total if total is not None else 'unknown'} results")
+        except (WorkdayBlocked, OutOfTime) as e:
+            keep(pages)
+            if not answered and not pages:
+                raise
+            out.partial.append(f"stopped during '{term}': {e}")
+            stopped_by = e
+            break
+        keep(pages)
+
+    if F is not None and stopped_by is not None:
+        if any(ats_more.wanted(p["title"], F) for p in out):
+            out.partial.append("job pages not read (descriptions and exact dates missing)")
+    elif F is not None:
+        wanted = [p for p in out if ats_more.wanted(p["title"], F)]
+
+        def detail(path):
+            return workday_call(host, lambda: fetch(f"{base}/wday/cxs/{tenant}/{site}{path}", deadline=deadline),
+                                deadline=deadline)
+
+        got = ats_more.fetch_details([p["ext_id"] for p in wanted], detail, out, "workday")
+        for p in wanted:
+            info = (got.get(p["ext_id"]) or {}).get("jobPostingInfo") or {}
+            if info.get("jobDescription"):
+                p["description"] = strip_html(info["jobDescription"])
+            start = parse_ts(info.get("startDate")) if info.get("startDate") else None
+            if start is not None:
+                p.update(posted_at=start, posted_approx=False)
     return out
 
 
-def from_smartrecruiters(company, slug):
-    """SmartRecruiters public postings API (no auth). slug = the SR company identifier
-    (jobs.smartrecruiters.com/<slug>, case-sensitive). Paginated; JD body fetched later."""
-    out = []
+SR_PAGE = 100
+SR_MAX = 10000
+
+
+def from_smartrecruiters(company, slug, F=None, deadline=None):
+    """SmartRecruiters public postings API (no auth). Paginated up to totalFound (guard SR_MAX)."""
+    out = Postings()
     offset = 0
-    while offset < 300:
-        d = fetch(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&offset={offset}")
-        content = d.get("content", []) if isinstance(d, dict) else []
-        if not content:
+    while True:
+        try:
+            d = fetch(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit={SR_PAGE}&offset={offset}",
+                      deadline=deadline)
+        except OutOfTime:
+            if not offset:
+                raise
+            out.partial.append(f"stopped at {offset} postings: the crawl's time limit was reached")
             break
+        if not isinstance(d, dict):
+            raise ValueError(f"smartrecruiters offset {offset}: not a JSON object")
+        content = d.get("content") or []
         for j in content:
             loc = j.get("location") or {}
-            locs = ", ".join(x for x in (loc.get("city") or "", loc.get("region") or "") if x) \
+            locs = ", ".join(x for x in (loc.get("city") or "", loc.get("region") or "", loc.get("country") or "") if x) \
                 or ("Remote" if loc.get("remote") else "")
             jid = j.get("id") or j.get("uuid") or ""
-            out.append(dict(company=company, title=(j.get("name") or "").strip(), location=locs,
-                            url=f"https://jobs.smartrecruiters.com/{slug}/{jid}",
-                            posted_at=parse_ts(j.get("releasedDate") or j.get("createdOn")),
-                            remote=bool(loc.get("remote")), description=""))
-        offset += 100
-        if offset >= (d.get("totalFound") or 0):
+            out.append(_posting(company, "smartrecruiters", slug, jid, j.get("name"), locs,
+                                f"https://jobs.smartrecruiters.com/{slug}/{jid}",
+                                parse_ts(j.get("releasedDate") or j.get("createdOn")),
+                                bool(loc.get("remote")), ""))
+        total = d.get("totalFound") if isinstance(d.get("totalFound"), int) else None
+        if not content and total is not None and offset < total:
+            out.partial.append(f"stopped at {offset} of {total} postings (an empty page)")
+            break
+        offset += SR_PAGE
+        if not content or (total is not None and offset >= total) or (total is None and len(content) < SR_PAGE):
+            break
+        if offset >= SR_MAX:
+            out.partial.append(f"read {offset} of {total} postings")
             break
     return out
 
 
-def from_workable(company, slug):
-    """Workable public widget API (no auth). slug = the Workable account (apply.workable.com/<slug>).
-    JD body included when present."""
-    d = fetch(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true")
-    out = []
+def from_workable(company, slug, F=None, deadline=None):
+    """Workable public widget API (no auth). JD body included when present."""
+    d = fetch(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true", deadline=deadline)
+    out = Postings()
     for j in (d.get("jobs", []) if isinstance(d, dict) else []):
         locs = ", ".join(x for x in (j.get("city") or "", j.get("country") or "") if x) \
             or ("Remote" if j.get("telecommuting") else "")
         code = j.get("shortcode") or ""
         url = j.get("url") or j.get("application_url") or f"https://apply.workable.com/{slug}/j/{code}/"
-        out.append(dict(company=company, title=(j.get("title") or "").strip(), location=locs, url=url,
-                        posted_at=parse_ts(j.get("published_on") or j.get("created_at")),
-                        remote=bool(j.get("telecommuting")), description=strip_html(j.get("description", ""))))
+        out.append(_posting(company, "workable", slug, code, j.get("title"), locs, url,
+                            parse_ts(j.get("published_on") or j.get("created_at")),
+                            bool(j.get("telecommuting")), strip_html(j.get("description", ""))))
     return out
 
 
-FETCHERS = {"greenhouse": from_greenhouse, "ashby": from_ashby, "lever": from_lever,
-            "workday": from_workday, "smartrecruiters": from_smartrecruiters, "workable": from_workable}
+FETCHERS = {
+    "greenhouse": from_greenhouse, "ashby": from_ashby, "lever": from_lever,
+    "workday": from_workday, "smartrecruiters": from_smartrecruiters, "workable": from_workable,
+    **ats_more.FETCHERS,
+    **enterprise.FETCHERS,
+}
+
+
+def _call_fetcher(ats, fetcher, company, slug, F, deadline):
+    """Call a board fetcher, passing F/deadline when the callable accepts them (so test stubs that
+    take only (company, slug) continue to work)."""
+    if ats == "workday":
+        sig = inspect.signature(fetcher)
+        kw = {}
+        if "F" in sig.parameters:
+            kw["F"] = F
+        if "deadline" in sig.parameters:
+            kw["deadline"] = deadline
+        return fetcher(company, slug, F["include_titles"], **kw)
+    sig = inspect.signature(fetcher)
+    kw = {}
+    if "F" in sig.parameters:
+        kw["F"] = F
+    if "deadline" in sig.parameters:
+        kw["deadline"] = deadline
+    return fetcher(company, slug, **kw)
 
 
 FEW_MATCHES = 3  # a run with this many matches or fewer gets the "look beyond the feeds" hint
@@ -283,19 +598,21 @@ EMPTY_FEED = "No fresh matches this run. Job boards are one source, not the only
 ROUTE_TRACKER = ("add each posting you find as a lead row in pipeline/tracker.html and apply there; "
                  "the agent fills those forms too.")
 ROUTE_DIRECT = "open each posting you find and apply there."
-LIST_KEYS = ("include_keywords", "exclude_patterns", "flag_patterns", "exclude_companies")
+LIST_KEYS = ("include_keywords", "exclude_patterns", "flag_patterns", "exclude_companies",
+             "generic_titles", "generic_title_blockers")
 
 
 def normalize_filters(F):
     """filters.yaml as crawl.py compares it: titles and every word list lowercased (job text is
     lowercased before matching, so "US Citizen" or "Acme" would otherwise never match), and an
     empty or null list read as no list, and a single value as a one-item list. A blank entry is
-    dropped: it would match every posting."""
+    dropped: it would match every posting. include_title_regex keeps its case."""
     F = config_files.listify(F)
     F["include_titles"] = [str(t).strip().lower() for t in F["include_titles"]
                            if t is not None and str(t).strip()]
     for k in LIST_KEYS:
         F[k] = [str(x).lower() for x in F[k] if x is not None and str(x).strip()]
+    F["include_title_regex"] = [str(x) for x in F["include_title_regex"] if x is not None and str(x).strip()]
     return F
 
 
@@ -385,9 +702,9 @@ def few_matches_hint(n, F):
 
 
 def title_match(job, F):
-    """The include_titles term this job's title matches, or None (titles.py: a substring, except a
-    term of 3 characters or fewer, which must be a whole word)."""
-    return titles.first_match(F["include_titles"], job["title"])
+    """The include_titles term this job's title matches, 'regex' when an optional
+    include_title_regex matches, or None."""
+    return titles.match_with_regex(F["include_titles"], F.get("include_title_regex") or (), job["title"])
 
 
 def blocked(job, F):
@@ -462,6 +779,7 @@ def rank_key(m):
 # `dropped`, so a run with few matches says which rule removed the rest.
 DROP_REASONS = {
     "title": "the title matched none of your include_titles",
+    "generic_blocker": "matched a generic title carrying a word from generic_title_blockers",
     "wall": "a hard wall: exclude_patterns or exclude_companies",
     "location": "the location rule (require_us, remote_ok, onsite_ok, home_metros)",
     "age": "posted before the lookback window",
@@ -501,31 +819,33 @@ def remote_only_hint(F, report, dropped):
 
 def consider(j, F, args, cutoff, stats):
     """Run one normalized posting (from ANY source) through the shared gates (title match,
-    reject patterns, US-location, freshness) and return a match dict (carrying provenance
-    `source`) or None. Used identically for ATS boards and HN so both obey the same filters.yaml.
-    Counts every posting it reads under stats['raw_jobs'] and every title-match hit under
-    stats['title_hits'] (both across all sources), and every posting it turns away under
-    stats['dropped'][<reason>] (see DROP_REASONS)."""
+    generic title blocker, reject patterns, US-location, freshness) and return a match dict or None."""
     stats["raw_jobs"] += 1
     m = title_match(j, F)
     if not m:
         return _drop(stats, "title")
     stats["title_hits"] += 1
+    if titles.is_blocked_generic(m, j["title"], F):
+        return _drop(stats, "generic_blocker")
     if blocked(j, F):
         return _drop(stats, "wall")
     if not locations.location_ok(j, F):
         return _drop(stats, "location")
-    if not args.all and j["posted_at"] and j["posted_at"] < cutoff:
+    fresh = j["posted_at"] is None or j["posted_at"] >= cutoff
+    if not args.all and not fresh:
         return _drop(stats, "age")
     # SOFT no-sponsor flag: keep the posting, tag it. --hide-no-sponsor drops the flagged ones.
     no_sponsor = sponsorship_flagged(j, F)
     if no_sponsor and getattr(args, "hide_no_sponsor", False):
         return _drop(stats, "no_sponsor_hidden")
+    comp_info = comp.parse(j.get("pay"), j.get("description"))
     return dict(company=j["company"], title=j["title"], location=j["location"], url=j["url"],
                 posted_at=j["posted_at"].isoformat() if j["posted_at"] else None,
                 remote=j["remote"], score=score(j, F), title_fit=title_fit(j, F), matched=m,
-                source=j.get("source", "ats"), no_sponsor_flag=no_sponsor,
-                posted_approx=bool(j.get("posted_approx")))
+                source=j.get("source", "ats"), ats=j.get("ats") or j.get("source", "ats"),
+                board=j.get("board") or "", ext_id=j.get("ext_id") or "",
+                no_sponsor_flag=no_sponsor, posted_approx=bool(j.get("posted_approx")),
+                fresh=fresh, **comp_info)
 
 
 # outputs: the review feed + the tracker leads
@@ -566,21 +886,22 @@ def write_feed(matches, hours, keywords_on=True, all_failed=False, bad_boards=Fa
     L += ["Rows are ranked by keyword hits (Keywords, from include_keywords), then title fit (Fit: 3 = "
           "exactly one of your titles, 2 = contains it as whole words, 1 = part of a word), then newest."
           + ("" if keywords_on else " include_keywords is empty, so Keywords shows n/a and plays no part."), ""]
-    L += ["| Fit | Keywords | Company | Role | Location | Posted | Source | Flag | Apply |",
-          "|:-:|:-:|---|---|---|---|---|:-:|---|"]
+    L += ["| Fit | Keywords | Company | Role | Location | Pay | Posted | Source | Flag | Apply |",
+          "|:-:|:-:|---|---|---|---|---|---|:-:|---|"]
     for m in matches:
         src = _src_label(m)
         flag = "⚠ no-sponsor" if m.get("no_sponsor_flag") else "n/a"
         kw = m["score"] if keywords_on else "n/a"
+        pay = _md_esc(m.get("comp_text")) or "n/a"
         L.append(f"| {m.get('title_fit', 'n/a')} | {kw} | **{_md_esc(m['company']) or 'n/a'}** | {_md_esc(m['title'])} | "
-                 f"{_md_esc(m['location']) or 'n/a'} | {(m['posted_at'] or '')[:10]} | {src} | {flag} | "
+                 f"{_md_esc(m['location']) or 'n/a'} | {pay} | {(m['posted_at'] or '')[:10]} | {src} | {flag} | "
                  f"[open]({m['url']}) |")
     if not matches:
         empty = ("Every source failed this run, so nothing could be checked. Run the crawler again later."
                  if all_failed else _md_esc(search_hint(EMPTY_FEED, F)))
         if all_failed and bad_boards:
             empty = "No row in boards.yaml could be used and the other sources did not answer. Fix those rows and run it again."
-        L.append(f"| n/a | n/a | n/a | _{empty}_ | n/a | n/a | n/a | n/a | n/a |")
+        L.append(f"| n/a | n/a | n/a | _{empty}_ | n/a | n/a | n/a | n/a | n/a | n/a |")
     FEED.write_text("\n".join(L) + "\n")
     return str(FEED)
 
@@ -589,7 +910,8 @@ def _js_row(m):
     """One APPLICATIONS row in the exact shape of .claude/rules/records-format.md section 1 (when
     this crawler sits in the full release), so scripts/records_check.py accepts it: `posted` is
     YYYY-MM-DD or "unknown" (an approximate date goes into notes as "posted (as recorded): ..."),
-    `folder` is "" (no dossier yet), comp is "" and compK null (unknown, never a fake zero), and a
+    `folder` is "" (no dossier yet), `comp` is `comp_text` (or "") and `compK` is `comp_min_usd // 1000`
+    (integer floor) or `null` when unknown, never a guessed zero, and a
     `lead` row carries no `applied` field (that is set the turn the row flips to applied)."""
     def q(s):
         return (s or "").replace("\\", "").replace('"', "'").replace("\n", " ")
@@ -631,12 +953,15 @@ def _js_row(m):
 
     url = qurl(m["url"])
     posted_js = f'"{posted}"' if posted else '"unknown"'
+    comp_text = q(m.get("comp_text") or "")
+    cmin = m.get("comp_min_usd")
+    comp_k = str(cmin // 1000) if isinstance(cmin, int) and not isinstance(cmin, bool) else "null"
     # Full per-job record: fresh crawler rows carry the same schema as every other row. source is
     # always "crawl-jobs" here; jd/apply = the real posting URL; folder/refs start empty
     # (no dossier, no referral, never guessed). Missing values render as the no-data glyph in the
     # tracker, never a fake value.
     return (f'  {{co:"{q(m["company"])}", role:"{q(m["title"])}", loc:"{q(m["location"])}", '
-            f'comp:"", compK:null, status:"lead", fit:"watch", spon:"{spon}", posted:{posted_js},\n'
+            f'comp:"{comp_text}", compK:{comp_k}, status:"lead", fit:"watch", spon:"{spon}", posted:{posted_js},\n'
             f'   source:"crawl-jobs", jd:"{url}", apply:"{url}", folder:"", refs:0,\n'
             f'   next:"{q(nxt)}", notes:"{q(notes)}", link:"{url}"}},')
 
@@ -710,7 +1035,9 @@ def main():
                "`ranking` field says which applies. Location: filters.yaml's require_us gate plus "
                "remote_ok / onsite_ok / home_metros (see locations.py).")
     ap.add_argument("--hours", type=int, default=None, help="lookback window in hours (default: "
-                    "filters.yaml lookback_hours, 72)")
+                    "filters.yaml lookback_hours, 72; set 2160 for 90 days)")
+    ap.add_argument("--max-minutes", type=float, default=0,
+                    help="stop starting new network requests after this many minutes (0 = no limit)")
     ap.add_argument("--company", default=None, help="only companies whose name contains this")
     ap.add_argument("--all", action="store_true", help="ignore the lookback window")
     ap.add_argument("--write", action="store_true",
@@ -723,6 +1050,9 @@ def main():
                     help="exclude postings flagged 'no sponsorship' (default: include + flag them)")
     args = ap.parse_args()
 
+    if not 0 <= args.max_minutes < float("inf"):
+        print("--max-minutes must be 0 (no limit) or a positive number of minutes.", file=sys.stderr)
+        sys.exit(2)
     try:
         F = normalize_filters(load_yaml("filters.yaml"))
         boards_missing = not (HERE / "boards.yaml").exists()
@@ -739,27 +1069,35 @@ def main():
     except (ValueError, config_files.ConfigError) as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
+    reset_workday_paces()
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes and args.max_minutes > 0 else None
     board_list, errors = usable_boards(boards)
     bad_boards = bool(errors) and not board_list  # rows were there, and not one could be used
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    matches, hints = [], []
-    failed_boards = 0
+    matches, hints, partial_boards = [], [], []
+    seen_keys, rejected_keys, on_boards = set(), set(), set()
+    failed_boards = unread = 0
     report = []  # one entry per source: what ran, what it returned, what was skipped and why
     stats = {"boards": 0, "raw_jobs": 0, "title_hits": 0, "dropped": {k: 0 for k in DROP_REASONS}}
     for b in board_list:
-        company, ats, slug = b["company"], str(b["ats"]).strip().lower(), b["slug"]  # "Greenhouse" is greenhouse
+        company, ats, slug = b["company"], str(b["ats"]).strip().lower(), b["slug"]
         if args.company and args.company.lower() not in company.lower():
             continue
         fetcher = FETCHERS.get(ats)
         if not fetcher:
+            tail = ", or add the posting as a lead row in pipeline/tracker.html" if TRACKER.exists() else ""
             errors.append(f"{company}: unknown ats '{ats}' (this crawler reads " + ", ".join(sorted(FETCHERS))
-                          + "; for any other system pass the careers URL to `discover.py --urls -`" + ", or add the posting as a lead row in pipeline/tracker.html" + ")")
+                          + "; for any other system pass the careers URL to `discover.py --urls -`" + tail + ")")
+            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            unread += 1
             continue
         try:
-            # Workday has no "list the whole board" mode (see from_workday's docstring): it needs a
-            # search term per call, so it's the one fetcher that takes your own include_titles too.
-            jobs = fetcher(company, slug, F["include_titles"]) if ats == "workday" else fetcher(company, slug)
+            jobs = _call_fetcher(ats, fetcher, company, slug, F, deadline)
+        except OutOfTime:
+            unread += 1
+            continue
         except urllib.error.HTTPError as e:
             errors.append(f"{company} ({ats}:{slug}): {board_http_note(e.code)}")
             failed_boards += 1
@@ -769,15 +1107,35 @@ def main():
             failed_boards += 1
             continue
         stats["boards"] += 1
+        partial = list(getattr(jobs, "partial", None) or ())
+        if partial:
+            partial_boards.append({"company": company, "ats": ats, "slug": slug, "notes": partial})
         for j in jobs:
+            hits_before = stats["title_hits"]
             mm = consider(j, F, args, cutoff, stats)
+            hit = stats["title_hits"] > hits_before
+            ct = (_company_key(j.get("company")), _company_key(j.get("title")))
+            rk = role_key(j) if j.get("ext_id") else ""
+            if hit:
+                if ct[0]:
+                    on_boards.add(ct)
+                if not mm and rk:
+                    rejected_keys.add(rk)
             if mm:
+                if rk and rk in seen_keys:
+                    continue
+                if rk:
+                    seen_keys.add(rk)
                 matches.append(mm)
     n_ats = len(matches)
+    if unread:
+        errors.append(f"{unread} board(s) not read: the crawl's time limit was reached. Run again, or raise --max-minutes")
     if board_list:
         entry = {"name": "ats-boards", "label": "Company ATS boards (boards.yaml)", "status": "ran",
                  "boards_listed": len(board_list), "boards_read": stats["boards"],
                  "jobs": stats["raw_jobs"], "matches": n_ats}
+        if unread:
+            entry["boards_unread"] = unread
         if failed_boards and not stats["boards"]:
             entry.update(status="error", reason="every board failed; `errors` says why")
         report.append(entry)
@@ -797,23 +1155,44 @@ def main():
     else:
         try:
             source_settings, problems = read_sources()
-            api_jobs, api_report = api_sources.collect(F["include_titles"], source_settings, cache_dir=CACHE_DIR)
+            api_jobs, api_report = api_sources.collect(F["include_titles"], source_settings, cache_dir=CACHE_DIR,
+                                                       deadline=deadline)
             api_report += [{"name": api_sources.CONFIG_ENTRY, "label": "sources.yaml", "status": "error",
                             "jobs": 0, "reason": p} for p in problems]
         except Exception as e:  # a broken sources.yaml must never break the crawl
             api_jobs, api_report = [], [{"name": "job-apis", "label": "Free job APIs", "status": "error",
                                          "jobs": 0, "reason": f"{type(e).__name__} {str(e)[:80]}"}]
-        seen = {(m["company"].lower(), m["title"].lower()) for m in matches}
+        seen_ct = {(_company_key(m["company"]), _company_key(m["title"])) for m in matches if m.get("company")}
         per = {}
+        def _agg_dedupe_key(j):
+            src = j.get("source") or ""
+            ident = employer_identity(j.get("url")) if src not in ("himalayas", "jobicy") else None
+            if ident:
+                return role_key({"ats": ident[0], "board": ident[1], "ext_id": ident[2]})
+            if j.get("ext_id"):
+                return role_key(j)
+            return None
         for j in api_jobs:
             if args.company and args.company.lower() not in (j.get("company") or "").lower():
                 continue
-            key = (j["company"].lower(), j["title"].lower())
+            ct = (_company_key(j.get("company")), _company_key(j.get("title")))
+            ek = _agg_dedupe_key(j)
+            if ek is None and ct[0] and ct in on_boards:
+                stats["raw_jobs"] += 1  # read, and already listed from the company's own board
+                continue
             mm = consider(j, F, args, cutoff, stats)
-            if mm and key not in seen:
-                seen.add(key)
-                matches.append(mm)
-                per[j["source"]] = per.get(j["source"], 0) + 1
+            if not mm:
+                continue
+            if ek and (ek in rejected_keys or ek in seen_keys):
+                continue
+            if not ek and ct[0] and ct in seen_ct:
+                continue
+            if ek:
+                seen_keys.add(ek)
+            if ct[0]:
+                seen_ct.add(ct)
+            matches.append(mm)
+            per[j["source"]] = per.get(j["source"], 0) + 1
         for r in api_report:
             r["matches"] = per.get(r["name"], 0)
             if r.get("reason"):
@@ -821,19 +1200,40 @@ def main():
         hints += [r["reason"] for r in api_report if r["name"] == api_sources.CONFIG_ENTRY]
         report += api_report
 
-    # HN "Who's Hiring" source (on by default; --no-hn to skip). Failures are non-fatal:
-    # a hiccup here is reported under `errors` and never breaks the ATS crawl.
+    # HN "Who's Hiring" source (on by default; --no-hn to skip). Failures are non-fatal.
     hn_meta = None
     if not args.no_hn:
         n_before = len(matches)
         try:
-            hn_jobs, hn_meta = hn.collect(F)
+            hn_sig = inspect.signature(hn.collect)
+            hn_kw = {}
+            if "since" in hn_sig.parameters and not args.all:
+                hn_kw["since"] = cutoff
+            if "deadline" in hn_sig.parameters:
+                hn_kw["deadline"] = deadline
+            hn_jobs, hn_meta = hn.collect(F, **hn_kw)
             for j in hn_jobs:
                 if args.company and args.company.lower() not in (j.get("company") or "").lower():
                     continue
+                ct = (_company_key(j.get("company")), _company_key(j.get("title")))
+                ident = employer_identity(j.get("url"))
+                ek = role_key({"ats": ident[0], "board": ident[1], "ext_id": ident[2]}) if ident else (
+                    role_key(j) if j.get("ext_id") else None)
+                if not ident and ct[0] and ct in on_boards:
+                    stats["raw_jobs"] += 1
+                    continue
                 mm = consider(j, F, args, cutoff, stats)
-                if mm:
-                    matches.append(mm)
+                if not mm:
+                    continue
+                if ek and (ek in rejected_keys or ek in seen_keys):
+                    continue
+                if not ek and ct[0] and ct in seen_ct:
+                    continue
+                if ek:
+                    seen_keys.add(ek)
+                if ct[0]:
+                    seen_ct.add(ct)
+                matches.append(mm)
             report.append({"name": "hn", "label": "HN Who's Hiring", "status": "ran",
                            "jobs": len(hn_jobs), "matches": len(matches) - n_before})
         except Exception as e:
@@ -887,9 +1287,10 @@ def main():
         if few and (fresh_feed or not held):
             hints.append(few)
         too_old = stats["dropped"].get("age", 0)
-        if few is not None and too_old:  # matching postings exist, just older than this run's window
+        wider = 720 if hours < 720 else 2160
+        if few is not None and too_old and hours < wider:  # matching postings exist, just older than this run's window
             hints.append(f"{too_old} posting(s) match your titles but were posted before the last {hours} hours; "
-                         f"run with `--hours 720` to see them.")
+                         f"run with `--hours {wider}` to see them.")
 
     out = dict(generated=config_files.local_now().isoformat(), lookback_hours=hours,
                boards=stats["boards"], raw_jobs=stats["raw_jobs"], title_hits=stats["title_hits"],
@@ -904,6 +1305,11 @@ def main():
                              "(grow it with discover.py), job APIs from sources.yaml, plus HN. "
                              "`sources` lists each one, what it returned, and why any was skipped."),
                hints=hints, hn=hn_meta, matches=matches, errors=errors)
+    wd_pace = workday_pace_report()
+    if wd_pace:
+        out["workday_pace"] = wd_pace
+    if partial_boards:
+        out["partial_boards"] = partial_boards
     if args.write:
         out["feed_written"] = write_feed(matches, hours, keywords_on=bool(F.get("include_keywords")),
                                          all_failed=failed_all, bad_boards=bad_boards, F=F)

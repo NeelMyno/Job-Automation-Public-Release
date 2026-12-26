@@ -1,63 +1,53 @@
 # Knowledge Base: Index
 
-This folder is the single source of truth about **you.** Every résumé, cover letter, outreach
-message, and form-fill this engine produces traces back to a file here. It ships empty. Fill it in
-once, following `SETUP.md`, and every session after that starts grounded instead of guessing.
+Start with the three files marked ★. `/setup` in Claude Code or `$setup` in Codex helps you fill them from your résumé and answers. [SETUP.md](../SETUP.md) gives the manual steps.
+
+[00-facts.md](00-facts.md) is the fact sheet. Each fact has its own line and ID, such as `F-NAME`, `F-CONTACT` or `F-EMP-1`. The other files help the agent use that record for a particular task.
 
 ## Read order
 
-- **Every session, always:** this file + `11-preferences-and-conventions.md`.
-- **For a résumé or cover letter:** `01-profile-and-identity.md`, `02-work-authorization.md`,
-  `07-master-resume.md`, `08-application-playbook.md`, `17-writing.md`, and
-  `18-in-your-own-words.md` if you have filled it in.
-- **For an application form:** all of the above + `12-application-answers.md`.
-- **For interview prep:** `03-career-narrative.md`, `04-experience-detail.md`,
-  `06-projects-portfolio.md`, `15-interview-story-bank.md`.
-- **For positioning / getting found:** `14-positioning-and-visibility.md`.
-- **For figuring out where you actually sit on a target company's ladder:** `16-the-senior-gap.md`.
+- **Every session:** read this index, the decisions under [Read first](#read-first) and [11-preferences-and-conventions.md](11-preferences-and-conventions.md).
+- **Before preparing an application:** read [00-facts.md](00-facts.md), [02-work-authorization.md](02-work-authorization.md) and [12-application-answers.md](12-application-answers.md) in that order. Check [Open questions](#open-questions) for anything still unresolved.
+- **For a résumé or cover letter:** continue with [08-application-playbook.md](08-application-playbook.md), [17-writing.md](17-writing.md) and any relevant entries in [18-in-your-own-words.md](18-in-your-own-words.md). Use the [résumé guide](../resume/README.md) for the build.
+- **For a form:** return to the exact question in [12-application-answers.md](12-application-answers.md). Follow the [application protocol](../.claude/rules/application-protocol.md) for the browser steps.
+- **For outreach:** read [14-positioning-and-visibility.md](14-positioning-and-visibility.md), [17-writing.md](17-writing.md) and the relevant entries in [18-in-your-own-words.md](18-in-your-own-words.md).
+- **For interview prep:** read [03-career-narrative.md](03-career-narrative.md), [04-experience-detail.md](04-experience-detail.md) and [15-interview-story-bank.md](15-interview-story-bank.md).
+- **For a search or a decision about level:** check [09-current-search.md](09-current-search.md), [13-strengths-and-market-position.md](13-strengths-and-market-position.md) and [16-the-senior-gap.md](16-the-senior-gap.md). The [tooling guide](10-tooling-stack.md) explains the search tools.
 
 ## Files (the true minimum is marked ★)
 
-| # | File | What it holds | Required to get the pipeline working |
-|---|---|---|---|
-| ★ | `01-profile-and-identity.md` | Name, contact, education, self-positioning | **Yes, fill this first** |
-| ★ | `02-work-authorization.md` | Your legal work-eligibility status, in your own words | **Yes** |
-| ○ | `03-career-narrative.md` | Story material, your real voice, an origin story | Recommended: powers cover letters/outreach that sound like you, not a template |
-| ○ | `04-experience-detail.md` | Deep per-employer work history, more granular than the résumé | Optional: a reservoir the résumé can pull from |
-| ○ | `05-skills-competencies.md` | Skills/tools, bucketed by how defendable each one is | Recommended |
-| ○ | `06-projects-portfolio.md` | Case studies / project write-ups | Recommended if your field uses a portfolio |
-| ★ | `07-master-resume.md` | The single source of truth for résumé content (**includes a machine-checked "canonical facts" block scripts verify every rendered résumé against**) | **Yes** |
-| ○ | `08-application-playbook.md` | The tailoring methodology: ships pre-filled, not blank; read it, don't skip it | Ships ready to use |
-| ○ | `09-current-search.md` | Your live targets and situational context right now | Optional, changes constantly |
-| ○ | `10-tooling-stack.md` | What tools/MCP servers power your crawl + research | Optional: the crawler works without any of these |
-| ★ | `11-preferences-and-conventions.md` | How you like things done, your ratified-decision log | **Yes: do this during setup, it decides several defaults for you** |
-| ★ | `12-application-answers.md` | THE AUTOFILL SOURCE OF TRUTH: every exact value an agent may type into a real form | **Yes, before any form-filling** |
-| ○ | `13-strengths-and-market-position.md` | A one-time adversarial audit of what's genuinely rare about you | Optional, advanced |
-| ○ | `14-positioning-and-visibility.md` | How to get *found*, not just apply: referrals, visible work | Optional, high-value once the basics work |
-| ○ | `15-interview-story-bank.md` | Your reusable STAR-format interview stories | Recommended once you have a real interview scheduled |
-| ○ | `16-the-senior-gap.md` | A method for figuring out where you actually sit on a target company's ladder (years floor vs. quality bar) and setting `YOUR_YEARS_OF_EXPERIENCE` for `scripts/seniority_gate.py` | Optional, advanced |
-| ★ | `17-writing.md` | THE one owner of how anything you send sounds: the method, the principles, and your own voice samples and never-say list | **Yes for anything sendable: fill your voice samples during setup** |
-| ○ | `18-in-your-own-words.md` | Your real stories, reasons and opinions, in your words: what letters and "why us" answers are built from | Optional: blank is fine, letters just stay shorter. The more you add, the less they read like anyone's |
+| Priority | File | What it holds |
+|---|---|---|
+| ★ 1 of 3 | [00-facts.md](00-facts.md) | Contact details, education, credentials, employment, projects, verified numbers, skills and tools. Section 9 holds the `resume-employment` and `canonical-facts` blocks used by the résumé checks. |
+| ★ 2 of 3 | [02-work-authorization.md](02-work-authorization.md) | Your current work-authorization situation and what it means for your search. |
+| Optional | [03-career-narrative.md](03-career-narrative.md) | How your career developed and why you chose your next direction. |
+| Optional | [04-experience-detail.md](04-experience-detail.md) | Context for individual roles and stories, with references to the fact sheet. |
+| Ready to read | [08-application-playbook.md](08-application-playbook.md) | How to read a posting, tailor documents and prepare for interviews. |
+| Optional | [09-current-search.md](09-current-search.md) | Current priorities, targets and search constraints. |
+| Ready to read | [10-tooling-stack.md](10-tooling-stack.md) | Crawler, research, browser and PDF tools, plus space to record optional installations. |
+| Strongly recommended | [11-preferences-and-conventions.md](11-preferences-and-conventions.md) | Your preferences and decisions about how the agent works with you. |
+| ★ 3 of 3 | [12-application-answers.md](12-application-answers.md) | Standing answers for application forms, including the exact work-authorization questions in §3. |
+| Optional | [13-strengths-and-market-position.md](13-strengths-and-market-position.md) | Evidence for the strengths that set you apart in your field. |
+| Optional | [14-positioning-and-visibility.md](14-positioning-and-visibility.md) | Ways employers and referral contacts can find you. |
+| Optional | [15-interview-story-bank.md](15-interview-story-bank.md) | Examples to practice for interviews, with the situation, task, action and result. |
+| Optional | [16-the-senior-gap.md](16-the-senior-gap.md) | How to assess a role's level and set `YOUR_YEARS_OF_EXPERIENCE` in [scripts/config.py](../scripts/config.py). |
+| Strongly recommended | [17-writing.md](17-writing.md) | The writing instructions and your own samples. |
+| Optional | [18-in-your-own-words.md](18-in-your-own-words.md) | Your choices, stories, opinions and reasons in your own words. |
 
-**The ★ files are the minimum, and `/setup` fills them for you.** Four of them make the pipeline
-run end to end (01, 02, 07, 12: the résumé and cover-letter tailoring, the honesty gates, and form
-filling). 11 records a few defaults you decide once, and 17 holds your own voice samples so what you
-send sounds like you. Everything else deepens the output; nothing else is required to start.
+## Read first
 
-## 🔴 Read first (edit this section yourself once you've made a decision)
+Record decisions here when they change how the agent should use the knowledge base. Give the date, the decision and the file or fact ID it affects. For a lasting repo decision, see [ops/decisions/](../ops/decisions/).
 
-Nothing yet. This is where you'll log corrections to your own knowledge base as you make them, the
-same way a decision log works anywhere else in the repo. See `ops/decisions/` for the heavier,
-locked-decision version of the same idea.
+No decisions recorded yet.
 
-## ⚠ Open questions
+## Open questions
 
-Nothing yet. When a fact about you is genuinely unresolved (a number you haven't confirmed, a story
-you haven't decided how to tell), list it here rather than letting an agent guess at it.
+List unresolved questions here with the relevant file or fact ID. If you need to confirm a number, for example, note where to look for the evidence. Leave the value blank until you can confirm it.
+
+No open questions recorded yet.
 
 ## Maintenance rule
 
-When a fact about you changes (a new role, a new project, an update to your work-authorization
-status), update the relevant file **the same session you learn it**, and update this table's
-one-line description if the file's scope changed. A knowledge base that's a week stale produces a
-résumé that's a week stale.
+When a fact changes, edit its line in [00-facts.md](00-facts.md) and update the affected entries in `## 9. Machine block` in the same file. Keep the ID stable. Add the retired value or wording to `RETIRED` in [scripts/canon.py](../scripts/canon.py) in the same change. Elsewhere, cite the `F-` ID instead of repeating the fact.
+
+For a change in work authorization, update [02-work-authorization.md](02-work-authorization.md) and the affected answers in [12-application-answers.md](12-application-answers.md) §3. Close the corresponding open question once the change is recorded.

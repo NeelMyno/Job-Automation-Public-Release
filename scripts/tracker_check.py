@@ -98,8 +98,8 @@ def selftest() -> int:
 
 def run(tracker: Path) -> int:
     if not tracker.exists():
-        print("❌ no pipeline/tracker.html")
-        return 2
+        print("tracker_check: not checked: there is no pipeline/tracker.html")
+        return 3
     ok, msg = check_js(extract_js(tracker.read_text(errors="ignore")))
     if ok is None:
         print(f"tracker_check: not checked: {msg}")

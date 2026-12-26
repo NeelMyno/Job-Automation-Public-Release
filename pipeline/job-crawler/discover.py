@@ -2,21 +2,23 @@
 """
 Board discovery: finds company job boards for you and adds the checked ones to boards.yaml.
 
-The crawler reads companies' public job boards on six ATS platforms (Greenhouse, Lever, Ashby,
-SmartRecruiters, Workable, Workday). Nobody should have to hand-list those boards, so this script
-finds them, for any role, any industry, any company:
+The crawler reads companies' public job boards on twelve sweepable ATS platforms (Greenhouse,
+Lever US/EU, Ashby, SmartRecruiters, Workable, BambooHR, Rippling, Gem, Recruitee, Breezy, Pinpoint,
+Polymer) plus four URL-only platforms (Workday, Eightfold, Oracle Recruiting Cloud, Phenom). Nobody
+should have to hand-list those boards, so this script finds them, for any role, any industry, any
+company:
 
-  --sweep           Harvest company board names for Greenhouse, Lever, Ashby, SmartRecruiters and
-                    Workable from the free Common Crawl URL index, then read each board's public API
-                    and add only the companies with at least one open posting whose title matches
-                    your filters.yaml include_titles AND whose location passes the same location
-                    rule crawl.py applies (locations.py). Bounded: a run stops after --max-minutes
-                    (3 by default) and continues where it stopped on the next run, page by page.
-                    This is the default way to build a real board list.
+  --sweep           Harvest company board names for the twelve sweepable ATSes from the free Common
+                    Crawl URL index, then read each board's public API and add only the companies
+                    with at least one open posting whose title matches your filters.yaml
+                    include_titles AND whose location passes the same location rule crawl.py applies
+                    (locations.py). Bounded: a run stops after --max-minutes (3 by default) and
+                    continues where it stopped on the next run, page by page. This is the default
+                    way to build a real board list.
   --urls FILE|-     Any job or careers URLs (a web search's results, a pasted list, anything): reads
-                    the ATS and board name from each (all six ATSes, Workday included), checks the
-                    board is live, dedupes, and adds it.
-  --company NAME..  Guesses each company's board name on the five guessable ATSes, checks each
+                    the ATS and board name from each (all supported ATSes, including Workday,
+                    Eightfold, Oracle and Phenom), checks the board is live, dedupes, and adds it.
+  --company NAME..  Guesses each company's board name on the twelve guessable ATSes, checks each
                     guess, adds the hits, and reports the misses honestly.
   --queries         Prints web-search queries for your titles; feed the result URLs to --urls.
 
@@ -42,13 +44,14 @@ same titles is not checked again for two weeks.
 HONEST BY CONSTRUCTION: a board is added only after its own public API answered with real postings.
 A guess that did not answer is reported as a miss, never added.
 """
-import argparse, hashlib, json, random, re, sys, time
+import argparse, hashlib, json, random, re, sys, threading, time
 import urllib.request, urllib.error, urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from http_util import read_url, UA, OutOfTime  # sibling module: gzip, retry, time budget
+import ats_more  # sibling module: BambooHR no-redirect helper
 import locations  # sibling module: the location rule crawl.py applies, shared so both agree
 import titles as title_rule  # sibling module: the title rule crawl.py applies, shared so both agree
 import config_files  # sibling module: reads the settings files, with plain errors
@@ -59,9 +62,17 @@ BOARDS = HERE / "boards.yaml"
 FILTERS = HERE / "filters.yaml"
 CACHE_DIR = HERE / "cache"
 
-ATSES = ("greenhouse", "lever", "ashby", "smartrecruiters", "workable", "workday")
-SWEEP_ATSES = ("greenhouse", "lever", "ashby", "smartrecruiters", "workable")
-GUESS_ATSES = SWEEP_ATSES  # a Workday board needs tenant + host + site, which cannot be guessed
+SWEEP_ATSES = ("greenhouse", "lever", "ashby", "smartrecruiters", "workable",
+               "bamboohr", "rippling", "gem", "recruitee", "breezy", "pinpoint", "polymer")
+GUESS_ATSES = SWEEP_ATSES  # Workday/Eightfold/Oracle/Phenom need tenant/host/site (--urls only)
+URLS_ONLY_ATSES = ("workday", "eightfold", "oracle", "phenom")
+ATSES = SWEEP_ATSES + URLS_ONLY_ATSES
+
+# Hosts that rate-limit aggressively get fewer parallel checks.
+FAMILY_WORKERS = {"workable": 2}
+RETRY_WORKERS = 4
+MAX_FAILS = 2
+UNCHECKED = "unchecked"
 
 # Common Crawl URL index (CDX server). Newest crawl id: the first entry of collinfo.json.
 # Pagination, as the live API answers it:
@@ -72,10 +83,17 @@ GUESS_ATSES = SWEEP_ATSES  # a Workday board needs tenant + host + site, which c
 COLLINFO = "https://index.commoncrawl.org/collinfo.json"
 CDX_DOMAINS = {
     "greenhouse": ("boards.greenhouse.io", "job-boards.greenhouse.io"),
-    "lever": ("jobs.lever.co",),
+    "lever": ("jobs.lever.co", "jobs.eu.lever.co"),
     "ashby": ("jobs.ashbyhq.com",),
     "smartrecruiters": ("jobs.smartrecruiters.com", "careers.smartrecruiters.com"),
     "workable": ("apply.workable.com",),
+    "bamboohr": ("*.bamboohr.com",),
+    "rippling": ("ats.rippling.com",),
+    "gem": ("jobs.gem.com",),
+    "recruitee": ("*.recruitee.com",),
+    "breezy": ("*.breezy.hr",),
+    "pinpoint": ("*.pinpointhq.com",),
+    "polymer": ("jobs.polymer.co",),
 }
 INDEX_MAX_PAGES = 20          # per domain: bounds one harvest
 INDEX_MAX_5XX = 4             # consecutive 5xx / timeouts from the index for one domain: skip it this run
@@ -132,6 +150,12 @@ class Http:
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
         return json.loads(self._open(req, timeout))
 
+    def get_json_no_redirect(self, url, timeout=None):
+        try:
+            return ats_more.get_json_here(url, timeout=timeout or self.timeout, deadline=self.deadline)
+        except urllib.error.HTTPError as e:
+            raise HttpStatus(e.code, url)
+
     def post_json(self, url, body, timeout=None):
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={
             "User-Agent": UA, "Accept": "application/json", "Content-Type": "application/json"})
@@ -156,9 +180,36 @@ def canon_slug(seg):
     return q if re.fullmatch(r"[A-Za-z0-9%._~-]+", q) and not q.startswith(".") else None
 
 
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%-]*$")
+
+
+def clean_slug(ats, slug):
+    """Validate and normalize a board slug for `ats`, or return None."""
+    if not isinstance(slug, str):
+        return None
+    slug = slug.strip()
+    if ats == "lever" and slug.startswith("eu/"):
+        return slug if _SLUG_RE.match(slug[3:]) else None
+    if ats in ("eightfold", "oracle", "phenom"):
+        return slug if slug and not re.search(r"\s|://|#", slug) else None
+    if ats == "workday":
+        parts = slug.replace("|", "/").split("/")
+        if len(parts) != 3 or not all(_SLUG_RE.match(p or "") for p in parts):
+            return None
+        return "/".join(parts)
+    return slug if _SLUG_RE.match(slug) else None
+
+
+def board_from_url(url):
+    """(ats, slug) for a public board URL, or None."""
+    ats, slug, _ = parse_board_url(url)
+    return (ats, slug) if ats and slug else None
+
+
 def parse_board_url(url):
     """Returns (ats, slug, None) on success or (None, None, reason). Workday slugs are
-    'tenant/host/site', exactly as boards.yaml and crawl.py expect."""
+    'tenant/host/site'; Lever EU slugs are 'eu/<slug>'; Eightfold/Oracle/Phenom use host|domain or
+    host|site shapes."""
     u = (url or "").strip().strip("<>()[]\"'.,;")
     if not u:
         return None, None, "empty"
@@ -172,7 +223,7 @@ def parse_board_url(url):
     def first(xs, reserved=()):
         return canon_slug(xs[0]) if xs and xs[0].lower() not in reserved else None
 
-    if host.endswith("greenhouse.io"):
+    if host == "greenhouse.io" or host.endswith(".greenhouse.io"):
         if q.get("for"):
             s = canon_slug(q["for"][0])
         elif host.startswith("boards-api."):
@@ -180,11 +231,12 @@ def parse_board_url(url):
         else:
             s = first(segs, GH_RESERVED)
         return ("greenhouse", s, None) if s else (None, None, "Greenhouse URL without a board name")
+    if host in ("jobs.eu.lever.co", "api.eu.lever.co"):
+        s = first(segs[2:] if host == "api.eu.lever.co" and segs[:2] == ["v0", "postings"] else segs)
+        return ("lever", f"eu/{s}", None) if s else (None, None, "Lever EU URL without a board name")
     if host == "jobs.lever.co" or host == "api.lever.co":
         s = first(segs[2:] if host == "api.lever.co" and segs[:2] == ["v0", "postings"] else segs)
         return ("lever", s, None) if s else (None, None, "Lever URL without a board name")
-    if host.endswith(".lever.co"):
-        return None, None, "a regional Lever board (e.g. jobs.eu.lever.co): crawl.py reads only jobs.lever.co"
     if host == "jobs.ashbyhq.com":
         s = first(segs, {"api"})
         return ("ashby", s, None) if s else (None, None, "Ashby URL without a board name")
@@ -206,6 +258,36 @@ def parse_board_url(url):
         return ("workable", s, None) if s else (None, None, "Workable URL without an account")
     if host.endswith(".workable.com") and host.count(".") == 2 and host.split(".")[0] not in ("www", "apply", "jobs"):
         return "workable", canon_slug(host.split(".")[0]), None
+    if host.endswith(".bamboohr.com") and host.count(".") == 2:
+        sub = host.split(".")[0]
+        if sub not in ("www", "app", "api"):
+            s = canon_slug(sub)
+            return ("bamboohr", s, None) if s else (None, None, "BambooHR URL without a company")
+    if host == "ats.rippling.com":
+        rest = segs[1:] if segs and _LOCALE.match(segs[0]) else segs
+        s = first(rest, {"jobs", "api"})
+        return ("rippling", s, None) if s else (None, None, "Rippling URL without a board name")
+    if host == "jobs.gem.com":
+        s = first(segs, {"api"})
+        return ("gem", s, None) if s else (None, None, "Gem URL without a board name")
+    if host.endswith(".recruitee.com") and host.count(".") == 2:
+        sub = host.split(".")[0]
+        if sub not in ("www", "app", "api"):
+            s = canon_slug(sub)
+            return ("recruitee", s, None) if s else (None, None, "Recruitee URL without a company")
+    if host.endswith(".breezy.hr") and host.count(".") == 2:
+        sub = host.split(".")[0]
+        if sub not in ("www", "app", "api"):
+            s = canon_slug(sub)
+            return ("breezy", s, None) if s else (None, None, "Breezy URL without a company")
+    if host.endswith(".pinpointhq.com") and host.count(".") == 2:
+        sub = host.split(".")[0]
+        if sub not in ("www", "app", "api"):
+            s = canon_slug(sub)
+            return ("pinpoint", s, None) if s else (None, None, "Pinpoint URL without a company")
+    if host == "jobs.polymer.co":
+        s = first(segs, {"api"})
+        return ("polymer", s, None) if s else (None, None, "Polymer URL without an organization")
     if host.endswith(".myworkdayjobs.com"):
         parts = host.split(".")
         if len(parts) != 4:
@@ -223,16 +305,27 @@ def parse_board_url(url):
         if len(segs) >= 3 and segs[0] == "recruiting":
             return "workday", f"{segs[1].lower()}/{wd}/{canon_slug(segs[2])}", None
         return None, None, "Workday site URL not in the /recruiting/<tenant>/<site> shape"
+    if len(segs) >= 3 and segs[0] == "careers" and segs[1] == "job" and segs[2].isdigit():
+        dom = (q.get("domain") or q.get("microsite") or [""])[0].strip().lower()
+        if dom:
+            return "eightfold", f"{host}|{dom}", None
+    if ".oraclecloud.com" in host and len(segs) >= 5 and segs[:2] == ["hcmUI", "CandidateExperience"] and segs[3] == "sites":
+        return "oracle", f"{host}|{segs[4]}", None
+    if len(segs) >= 4 and segs[2] == "job" and re.fullmatch(r"[a-z]{2}", segs[0], re.I) and re.fullmatch(r"[a-z]{2}", segs[1], re.I):
+        country, lang = segs[0].lower(), segs[1].lower()
+        return "phenom", host if (country, lang) == ("us", "en") else f"{host}|{lang}_{country}|{country}", None
     if "gh_jid=" in (p.query or ""):
         return None, None, ("a company-hosted Greenhouse page: the board name is not in the URL, "
                             "so try --company with the company's name")
-    return None, None, "not a URL on one of the six supported ATSes"
+    return None, None, "not a URL on a supported ATS"
 
 
 def extract_urls(text):
     """Every URL-ish token in free text (a search-result dump, a pasted list, JSON...)."""
     found = re.findall(r"https?://[^\s<>\"'()\[\]{}|,]+", text or "")
-    hosts = r"(?:[\w.-]+\.)?(?:greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com)"
+    hosts = (r"(?:[\w.-]+\.)?(?:greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com|"
+             r"workable\.com|bamboohr\.com|rippling\.com|gem\.com|recruitee\.com|breezy\.hr|"
+             r"pinpointhq\.com|polymer\.co|myworkdayjobs\.com|myworkdaysite\.com|oraclecloud\.com)")
     for m in re.finditer(r"(?<![\w/.:-])(" + hosts + r"/[^\s<>\"'()\[\]{}|,]*)", text or "", re.I):
         found.append(m.group(1))
     out, seen = [], set()
@@ -250,14 +343,14 @@ def _pretty(slug):
     return s.title() if s == s.lower() else s
 
 
-def probe(ats, slug, http, sleep=time.sleep, tries=3, left=None):
+def probe(ats, slug, http, sleep=time.sleep, tries=3, left=None, F=None):
     """{status: live|empty|dead|error, count, titles, jobs, name, error}. `jobs` holds each posting's
     title, location and remote flag, so the location rule can be applied. `name` is the company name when
     the API gives one, else None. A transient failure (a cut-off read, a timeout, HTTP 429 or 5xx)
     is retried after a pause, so a flaky connection is not reported as a missing board. `left`, a
     function giving the seconds left in the run (None: no limit), stops the retries in time."""
     for k in range(tries):
-        res = _probe_once(ats, slug, http)
+        res = _probe_once(ats, slug, http, F=F)
         transient = res["status"] == "error" and not re.match(r"HTTP 4(?!29)", res["error"] or "")
         if not transient or k == tries - 1:
             return res
@@ -268,19 +361,32 @@ def probe(ats, slug, http, sleep=time.sleep, tries=3, left=None):
     return res
 
 
-def _probe_once(ats, slug, http):
+def _probe_once(ats, slug, http, F=None):
     res = {"ats": ats, "slug": slug, "status": "error", "count": 0, "titles": [], "jobs": [], "name": None,
            "error": None}
 
     def J(title, location="", remote=None):
         return {"title": title or "", "location": location or "", "remote": remote}
+
+    def _lever_fetch(s):
+        url = (f"https://api.eu.lever.co/v0/postings/{s[3:]}?mode=json"
+               if s.startswith("eu/") else f"https://api.lever.co/v0/postings/{s}?mode=json")
+        return http.get_json(url)
+
     try:
         if ats == "greenhouse":
             d = http.get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
             jobs = [J(j.get("title"), (j.get("location") or {}).get("name") if isinstance(j.get("location"), dict)
                       else j.get("location")) for j in d.get("jobs", [])]
         elif ats == "lever":
-            d = http.get_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
+            try:
+                d = _lever_fetch(slug)
+            except HttpStatus as e:
+                if e.code == 404 and not slug.startswith("eu/"):
+                    d = _lever_fetch("eu/" + slug)
+                    res["slug"] = "eu/" + slug
+                else:
+                    raise
             jobs = []
             for j in (d if isinstance(d, list) else []):
                 loc = (j.get("categories") or {}).get("location") or ""
@@ -291,7 +397,7 @@ def _probe_once(ats, slug, http):
                     for j in d.get("jobs", []) if j.get("isListed") is not False]
         elif ats == "smartrecruiters":
             jobs, offset = [], 0
-            while offset < 300:
+            while offset < 1000:
                 d = http.get_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&offset={offset}")
                 content = d.get("content", []) if isinstance(d, dict) else []
                 for j in content:
@@ -299,8 +405,9 @@ def _probe_once(ats, slug, http):
                     place = ", ".join(x for x in (loc.get("city"), loc.get("region"), loc.get("country")) if x)
                     jobs.append(J(j.get("name"), place, True if loc.get("remote") else None))
                     res["name"] = res["name"] or ((j.get("company") or {}).get("name"))
+                total = d.get("totalFound") if isinstance(d, dict) and isinstance(d.get("totalFound"), int) else None
                 offset += 100
-                if not content or offset >= (d.get("totalFound") or 0):
+                if not content or (total is not None and offset >= total) or (total is None and len(content) < 100):
                     break
         elif ats == "workable":
             d = http.get_json(f"https://apply.workable.com/api/v1/widget/accounts/{slug}")
@@ -308,18 +415,122 @@ def _probe_once(ats, slug, http):
                       True if j.get("telecommuting") else None)
                     for j in (d.get("jobs", []) if isinstance(d, dict) else [])]
             res["name"] = d.get("name") if isinstance(d, dict) else None
+        elif ats == "bamboohr":
+            nr = getattr(http, "get_json_no_redirect", http.get_json)
+            d = nr(f"https://{slug}.bamboohr.com/careers/list")
+            if not isinstance(d, dict) or not isinstance(d.get("result"), list):
+                res["status"] = "dead"
+                res["error"] = "not a BambooHR board"
+                return res
+            jobs = [J(j.get("jobOpeningName"),
+                      ", ".join(x for x in ((j.get("location") or {}).get("city"), (j.get("location") or {}).get("state")) if x),
+                      bool(j.get("isRemote")) if j.get("isRemote") is not None else None)
+                    for j in d["result"] if isinstance(j, dict)]
+        elif ats == "rippling":
+            d = http.get_json(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs")
+            if not isinstance(d, list):
+                res["status"] = "dead"
+                res["error"] = "unexpected body"
+                return res
+            jobs = [J(j.get("name"), (j.get("workLocation") or {}).get("label") or "")
+                    for j in d if isinstance(j, dict)]
+        elif ats == "gem":
+            d = http.get_json(f"https://api.gem.com/job_board/v0/{slug}/job_posts/")
+            rows = d if isinstance(d, list) else []
+            jobs = [J(j.get("title"), (j.get("location") or {}).get("name") or "",
+                      True if (j.get("location_type") or "").lower() == "remote" else None)
+                    for j in rows if isinstance(j, dict)]
+        elif ats == "recruitee":
+            d = http.get_json(f"https://{slug}.recruitee.com/api/offers/")
+            rows = (d.get("offers") or []) if isinstance(d, dict) else []
+            jobs = [J(j.get("title"), j.get("location") or "",
+                      bool(j.get("remote")) if j.get("remote") is not None else None)
+                    for j in rows if isinstance(j, dict)]
+        elif ats == "breezy":
+            d = http.get_json(f"https://{slug}.breezy.hr/json")
+            rows = d if isinstance(d, list) else []
+            jobs = [J(j.get("name"), ", ".join(x.get("name") or "" for x in (j.get("locations") or []) if isinstance(x, dict)))
+                    for j in rows if isinstance(j, dict)]
+        elif ats == "pinpoint":
+            d = http.get_json(f"https://{slug}.pinpointhq.com/postings.json")
+            rows = (d.get("data") or []) if isinstance(d, dict) else []
+            jobs = [J(j.get("title"), (j.get("location") or {}).get("name") or "",
+                      True if (j.get("workplace_type") or "").lower() == "remote" else None)
+                    for j in rows if isinstance(j, dict)]
+        elif ats == "polymer":
+            d = http.get_json(f"https://api.polymer.co/v1/hire/organizations/{slug}/jobs?page=1")
+            meta = d.get("meta") if isinstance(d, dict) else None
+            if not isinstance(meta, dict) or not isinstance(d.get("items"), list):
+                res["status"] = "dead"
+                res["error"] = "unexpected body"
+                return res
+            items, page = list(d["items"]), 1
+            while meta.get("is_last") is False and page < 10:
+                page += 1
+                d = http.get_json(f"https://api.polymer.co/v1/hire/organizations/{slug}/jobs?page={page}")
+                more = d.get("items") if isinstance(d, dict) else None
+                if not more:
+                    break
+                items += more
+                meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+            jobs = [J(j.get("title"), j.get("display_location") or "",
+                      True if "remote" in (j.get("remoteness_pretty") or "").lower() and "no remote" not in (j.get("remoteness_pretty") or "").lower() else None)
+                    for j in items if isinstance(j, dict)]
+            if isinstance(meta.get("count"), int):
+                res["count_total"] = meta["count"]
         elif ats == "workday":
             tenant, host, site = slug.split("/")
             d = http.post_json(f"https://{tenant}.{host}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs",
                                {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""})
             jobs = [J(j.get("title"), j.get("locationsText")) for j in (d.get("jobPostings") or [])]
             res["count_total"] = d.get("total") or len(jobs)
+        elif ats == "eightfold":
+            parts = slug.split("|")
+            host, domain = parts[0], parts[1]
+
+            def one(term):
+                q = urllib.parse.urlencode({"domain": domain, "query": term, "start": 0, "num": 10})
+                d = http.get_json(f"https://{host}/api/pcsx/search?{q}")
+                data = (d.get("data") if isinstance(d, dict) else None) or {}
+                return ([J(j.get("name") or j.get("posting_name"), ", ".join(j.get("locations") or []))
+                         for j in data.get("positions") or [] if isinstance(j, dict)], data.get("count"))
+            jobs, res["count_total"] = _search_titles(one, F)
+        elif ats == "oracle":
+            host, site = slug.split("|")
+
+            def one(term):
+                finder = f"findReqs;siteNumber={site},keyword={urllib.parse.quote(term)},limit=20,offset=0"
+                d = http.get_json(f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&finder={finder}")
+                items = d.get("items") if isinstance(d, dict) else []
+                first = (items[0] if isinstance(items, list) and items else None) or {}
+                return ([J(r.get("Title"), r.get("PrimaryLocation") or "")
+                         for r in first.get("requisitionList") or [] if isinstance(r, dict)], first.get("TotalJobsCount"))
+            jobs, res["count_total"] = _search_titles(one, F)
+        elif ats == "phenom":
+            parts = slug.split("|")
+            host = parts[0]
+            locale = parts[1].lower() if len(parts) == 3 else "en_us"
+            country = parts[2].lower() if len(parts) == 3 else "us"
+
+            def one(term):
+                d = http.post_json(f"https://{host}/widgets", {
+                    "lang": locale, "deviceType": "desktop", "country": country, "pageName": "search-results",
+                    "ddoKey": "refineSearch", "from": 0, "jobs": True, "counts": True, "size": 20,
+                    "siteType": "external", "keywords": term, "global": True, "selected_fields": {}, "locationData": {}})
+                rs = (d.get("refineSearch") if isinstance(d, dict) else None) or {}
+                return ([J(j.get("title"), j.get("location") or j.get("cityStateCountry") or "")
+                         for j in (rs.get("data") or {}).get("jobs") or [] if isinstance(j, dict)], rs.get("totalHits"))
+            jobs, res["count_total"] = _search_titles(one, F)
         else:
             res["error"] = f"unknown ats '{ats}'"
             return res
     except HttpStatus as e:
-        res["status"] = "dead" if e.code in (404, 410) else "error"
+        res["status"] = "dead" if e.code in (301, 302, 303, 307, 308, 400, 404, 410, 422) else "error"
         res["error"] = f"HTTP {e.code}"
+        return res
+    except ValueError as e:
+        res["status"] = "dead"
+        res["error"] = str(e)[:70]
         return res
     except Exception as e:
         res["error"] = f"{type(e).__name__} {str(e)[:70]}"
@@ -329,6 +540,26 @@ def _probe_once(ats, slug, http):
     res.update(titles=titles, jobs=jobs, count=res.pop("count_total", None) or len(titles))
     res["status"] = "live" if res["count"] else "empty"
     return res
+
+
+MAX_SEARCH_TITLES = 8
+
+
+def _search_titles(one, F):
+    """For a site that is read by keyword search: ask for each of your titles until one brings back a
+    posting you would keep. With nothing for any of them, one search with no keyword tells an empty site
+    from one that has other jobs. `one(term)` gives (jobs, the site's own count). Returns (jobs, count)."""
+    terms = list((F or {}).get("include_titles") or [])[:MAX_SEARCH_TITLES]
+    jobs, total = [], 0
+    for term in terms + [""]:
+        if term == "" and jobs:
+            break
+        got, count = one(term)
+        jobs += [j for j in got if j not in jobs]
+        total = max(total, count if isinstance(count, int) else 0)
+        if term and matching_jobs(got, F)[0]:
+            break
+    return jobs, total
 
 
 def board_name(ats, slug, http):
@@ -346,9 +577,30 @@ def board_url(ats, slug):
     if ats == "workday":
         tenant, host, site = slug.split("/")
         return f"https://{tenant}.{host}.myworkdayjobs.com/{site}"
-    return {"greenhouse": "https://boards.greenhouse.io/{}", "lever": "https://jobs.lever.co/{}",
-            "ashby": "https://jobs.ashbyhq.com/{}", "smartrecruiters": "https://jobs.smartrecruiters.com/{}",
-            "workable": "https://apply.workable.com/{}"}[ats].format(slug)
+    if ats == "lever" and slug.startswith("eu/"):
+        return f"https://jobs.eu.lever.co/{slug[3:]}"
+    if ats == "eightfold":
+        host, dom = slug.split("|")[:2]
+        return f"https://{host}/careers?domain={dom}"
+    if ats == "oracle":
+        host, site = slug.split("|")[:2]
+        return f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/requisitions"
+    if ats == "phenom":
+        return f"https://{slug.split('|')[0]}/"
+    return {
+        "greenhouse": "https://boards.greenhouse.io/{}",
+        "lever": "https://jobs.lever.co/{}",
+        "ashby": "https://jobs.ashbyhq.com/{}",
+        "smartrecruiters": "https://jobs.smartrecruiters.com/{}",
+        "workable": "https://apply.workable.com/{}",
+        "bamboohr": "https://{}.bamboohr.com/careers",
+        "rippling": "https://ats.rippling.com/{}",
+        "gem": "https://jobs.gem.com/{}",
+        "recruitee": "https://{}.recruitee.com",
+        "breezy": "https://{}.breezy.hr",
+        "pinpoint": "https://{}.pinpointhq.com",
+        "polymer": "https://jobs.polymer.co/{}",
+    }[ats].format(slug)
 
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -372,8 +624,13 @@ def page_name(ats, slug, http):
 
 
 def matching_titles(job_titles, F):
-    want = F["include_titles"]
-    return [t for t in job_titles if any(title_rule.term_hits(w, t) for w in want)]
+    """The titles crawl.py would keep: your terms and patterns, minus the generic titles you blocked."""
+    out = []
+    for t in job_titles:
+        hit = title_rule.match_with_regex(F["include_titles"], F.get("include_title_regex"), t)
+        if hit is not None and not title_rule.is_blocked_generic(hit, t, F):
+            out.append(t)
+    return out
 
 
 def matching_jobs(jobs, F):
@@ -445,12 +702,24 @@ def load_filters(path=FILTERS):
     F = config_files.listify(config_files.read_yaml(path))
     F["include_titles"] = [str(t).strip().lower() for t in F["include_titles"]
                            if t is not None and str(t).strip()]
+    patterns = []
+    for x in F.get("include_title_regex") or []:
+        try:
+            if x is not None and str(x).strip():
+                re.compile(str(x))
+                patterns.append(str(x))
+        except re.error:
+            pass  # crawl.py names the broken pattern; the rest still count here
+    F["include_title_regex"] = patterns
     return F
 
 
 def titles_key(F):
     """Changes whenever your titles or location settings change, so 'no match' verdicts are redone."""
     text = "\n".join(sorted(F["include_titles"]))
+    for k in ("include_title_regex", "generic_titles", "generic_title_blockers"):
+        if F.get(k):
+            text += f"\n{k}:" + "\n".join(sorted(str(x) for x in F[k]))
     try:
         loc = locations.settings_key(F)
     except ValueError:
@@ -713,9 +982,13 @@ def _harvest_domain(ctx, cid, domain, want_ats, st, until, strikes, save):
         ctx.sleep(1.0)
 
 
-def run_pool(ctx, jobs, workers, label):
-    """Probe (ats, slug) pairs with bounded concurrency; yields results as they finish. Once the
-    run's deadline passes, the boards not yet started come back as status 'skipped' (unchecked)."""
+def run_pool(ctx, jobs, workers, label, probe_fn=None):
+    """Probe (ats, slug) pairs with bounded concurrency and per-ATS caps (FAMILY_WORKERS), then
+    retry transient failures once in a slower second pass (RETRY_WORKERS). Once the run's deadline
+    passes, boards not yet checked come back as status 'skipped' (unchecked)."""
+    probe_fn = probe_fn or (lambda a, s: probe(a, s, ctx.http, sleep=ctx.sleep, left=ctx.left, F=ctx.F))
+    sems = {a: threading.Semaphore(cap) for a, cap in FAMILY_WORKERS.items()}
+
     def skipped(ats, slug):
         return {"ats": ats, "slug": slug, "status": "skipped", "count": 0, "titles": [], "jobs": [],
                 "name": None, "error": "time budget spent"}
@@ -723,20 +996,46 @@ def run_pool(ctx, jobs, workers, label):
     def task(ats, slug):
         if ctx.out_of_time():
             return skipped(ats, slug)
-        r = probe(ats, slug, ctx.http, sleep=ctx.sleep, left=ctx.left)
+        sem = sems.get(ats)
+        if sem is not None:
+            sem.acquire()
+        try:
+            if ctx.out_of_time():
+                return skipped(ats, slug)
+            r = probe_fn(ats, slug)
+        finally:
+            if sem is not None:
+                sem.release()
         if r["status"] == "error" and ctx.out_of_time():
-            return skipped(ats, slug)  # cut off by the budget, not a real failure: due next run
+            return skipped(ats, slug)
         if not ctx.out_of_time():
             ctx.sleep(PAUSE_SECONDS)
         return r
+
+    retry = []
     done = 0
+    total = len(jobs)
     with ThreadPoolExecutor(max_workers=max(1, min(workers, 8))) as ex:
         futs = [ex.submit(task, a, s) for a, s in jobs]
         for f in as_completed(futs):
+            r = f.result()
+            if r["status"] == "error":
+                retry.append((r["ats"], r["slug"]))
+                continue
             done += 1
-            if done % 10 == 0 or done == len(futs):
-                log(f"[{label}] checked {done}/{len(futs)}")
-            yield f.result()
+            if done % 10 == 0 or done == total:
+                log(f"[{label}] checked {done}/{total}")
+            yield r
+
+    if retry:
+        log(f"[{label}] retrying {len(retry)} transient failure(s) at reduced concurrency")
+        with ThreadPoolExecutor(max_workers=max(1, min(RETRY_WORKERS, workers))) as ex:
+            futs = [ex.submit(task, a, s) for a, s in retry]
+            for f in as_completed(futs):
+                done += 1
+                if done % 10 == 0 or done == total:
+                    log(f"[{label}] checked {done}/{total}")
+                yield f.result()
 
 
 def sweep(ctx, args):
@@ -770,7 +1069,7 @@ def sweep(ctx, args):
             return age > timedelta(days=DEAD_RECHECK_DAYS)
         if v["result"] == "nomatch":
             return age > timedelta(days=RECHECK_DAYS)
-        return v["result"] == "error"
+        return v["result"] in ("error", UNCHECKED)
 
     queues = {}
     for ats in atses:
@@ -792,6 +1091,7 @@ def sweep(ctx, args):
         key = board_key(r["ats"], r["slug"])
         if r["status"] == "skipped":  # the time budget ran out first: stays due for the next run
             counts["skipped"] += 1
+            checked["boards"].setdefault(key, {"at": ctx.now.isoformat(), "result": UNCHECKED})
             continue
         n += 1
         if r["status"] == "live":
@@ -804,7 +1104,9 @@ def sweep(ctx, args):
         else:
             verdict = r["status"]
         counts[verdict] += 1
-        checked["boards"][key] = {"at": ctx.now.isoformat(), "result": verdict}
+        prev = checked["boards"].get(key) or {}
+        fails = (int(prev.get("fails") or 0) + 1) if verdict == "error" else 0
+        checked["boards"][key] = {"at": ctx.now.isoformat(), "result": verdict, "fails": fails}
         if n % 25 == 0 and not args.dry_run:
             _jsave(pfile, checked)
 
@@ -875,13 +1177,18 @@ def _add_checked(ctx, args, candidates, mode, F):
         elif k not in uniq:
             uniq[k] = (ats, slug, origin, expect)
     order = [(a, s) for a, s, _, _ in uniq.values()][:args.limit]
-    results = {board_key(r["ats"], r["slug"]): r for r in run_pool(ctx, order, args.workers, mode)}
+    results = {}
+    for r in run_pool(ctx, order, args.workers, mode):
+        results[board_key(r["ats"], r["slug"])] = r
+        if r["ats"] == "lever" and r["slug"].startswith("eu/"):
+            results[board_key("lever", r["slug"][3:])] = r
     added, misses = [], []
     for k, (ats, slug, origin, expect) in uniq.items():
         r = results.get(k)
         if not r:
             misses.append({"origin": origin, "ats": ats, "slug": slug, "why": "not checked: over --limit"})
             continue
+        slug = r["slug"]  # preserves Lever US->EU fallback ("eu/<slug>")
         if r["status"] != "live":
             why = {"dead": "no board there", "empty": "board exists but has no open postings"}.get(r["status"], r["error"] or "error")
             misses.append({"origin": origin, "ats": ats, "slug": slug, "why": why})
@@ -992,11 +1299,11 @@ def company_mode(ctx, args):
 def off_ats_advice(tracker=None):
     """What to do with a posting this crawler can't read: depends on whether a tracker exists."""
     if (TRACKER if tracker is None else tracker).exists():
-        return ("nothing was added to boards.yaml, because this crawler reads only the six ATSes. The "
-                "posting is still worth applying to: record it as a lead row in pipeline/tracker.html "
-                "and apply there; the agent fills that form too.")
-    return ("nothing was added to boards.yaml, because this crawler reads only the six ATSes. The "
-            "posting is still worth applying to: open it and apply there.")
+        return ("nothing was added to boards.yaml, because this crawler does not read that system. "
+                "The posting is still worth applying to: record it as a lead row in "
+                "pipeline/tracker.html and apply there; the agent fills that form too.")
+    return ("nothing was added to boards.yaml, because this crawler does not read that system. "
+            "The posting is still worth applying to: open it and apply there.")
 
 
 def urls_mode(ctx, args):
@@ -1014,9 +1321,13 @@ def urls_mode(ctx, args):
             cands.append((ats, slug, u, None))
         else:
             unresolved.append({"url": u, "why": why})
+    for line in text.splitlines():
+        # one bare word on its own line was meant as a URL; other text around the links is ignored
+        if len(line.split()) == 1 and not line.lstrip().startswith("#") and not extract_urls(line):
+            unresolved.append({"url": line.strip()[:200], "why": "no job URL on this line"})
     res = _add_checked(ctx, args, cands, "urls", F)
     res["unresolved"] = unresolved
-    res["summary"] += f" {len(unresolved)} URL(s) were not on a supported ATS."
+    res["summary"] += f" {len(unresolved)} line(s) were not a job URL on a supported ATS."
     if unresolved:
         res["what_to_do_with_unresolved"] = off_ats_advice()
         res["summary"] += " For those, " + res["what_to_do_with_unresolved"]
@@ -1024,8 +1335,10 @@ def urls_mode(ctx, args):
 
 
 # --queries
-QUERY_SITES = ("boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com",
-               "jobs.smartrecruiters.com", "apply.workable.com", "myworkdayjobs.com")
+QUERY_SITES = ("boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.eu.lever.co",
+               "jobs.ashbyhq.com", "jobs.smartrecruiters.com", "apply.workable.com", "bamboohr.com/careers",
+               "ats.rippling.com", "jobs.gem.com", "recruitee.com", "breezy.hr", "pinpointhq.com",
+               "jobs.polymer.co", "myworkdayjobs.com")
 
 
 def search_places(F):
@@ -1136,7 +1449,7 @@ def main(argv=None):
               "--max-minutes 3.", file=sys.stderr)
         return 2
     if args.limit is None:
-        args.limit = DEFAULT_SWEEP_LIMIT if mode == "sweep" else 200
+        args.limit = DEFAULT_SWEEP_LIMIT if mode == "sweep" else max(200, 60 * len(args.company or ()))
     ctx = Ctx()
     try:
         F = ctx.filters_loaded()
@@ -1193,6 +1506,9 @@ class FakeHttp:
         v = self._find(url)
         return json.loads(v) if isinstance(v, str) else v
 
+    def get_json_no_redirect(self, url, timeout=None):
+        return self.get_json(url, timeout=timeout)
+
     def get_text(self, url, timeout=None):
         v = self._find(url)
         return v if isinstance(v, str) else json.dumps(v)
@@ -1243,7 +1559,7 @@ def _selftest():
         raise AssertionError("selftest tried to use the network")
     real_urlopen, urllib.request.urlopen = urllib.request.urlopen, _no_net
     try:
-        # 1) URL parsing, all six ATSes
+        # 1) URL parsing, one ATS after another
         P = lambda u: parse_board_url(u)[:2]
         assert P("https://boards.greenhouse.io/acme/jobs/123") == ("greenhouse", "acme")
         assert P("https://job-boards.greenhouse.io/acme/jobs/1?gh_jid=1") == ("greenhouse", "acme")
@@ -1258,7 +1574,18 @@ def _selftest():
         assert P("https://fathom.wd5.myworkdayjobs.com/External") == ("workday", "fathom/wd5/External")
         assert P("https://wd1.myworkdaysite.com/recruiting/fathom/Careers/job/x") == ("workday", "fathom/wd1/Careers")
         assert parse_board_url("https://www.example.com/careers?gh_jid=55")[0] is None
-        assert parse_board_url("https://jobs.eu.lever.co/acme")[0] is None
+        assert parse_board_url("https://evilgreenhouse.io/acme/jobs/1")[0] is None
+        assert P("https://jobs.eu.lever.co/acme/uuid") == ("lever", "eu/acme")
+        assert P("https://acme.bamboohr.com/careers/12") == ("bamboohr", "acme")
+        assert P("https://ats.rippling.com/acme/jobs/uuid") == ("rippling", "acme")
+        assert P("https://jobs.gem.com/acme/123") == ("gem", "acme")
+        assert P("https://acme.recruitee.com/o/nurse") == ("recruitee", "acme")
+        assert P("https://acme.breezy.hr/p/abc123def456-nurse") == ("breezy", "acme")
+        assert P("https://acme.pinpointhq.com/en/postings/uuid") == ("pinpoint", "acme")
+        assert P("https://jobs.polymer.co/acme/123") == ("polymer", "acme")
+        assert P("https://jobs.harbor.example/careers/job/9001001?domain=harbor.example") == ("eightfold", "jobs.harbor.example|harbor.example")
+        assert P("https://hh.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_100/job/55") == ("oracle", "hh.fa.oraclecloud.com|CX_100")
+        assert P("https://careers.harbor.example/us/en/job/P-1") == ("phenom", "careers.harbor.example")
         assert parse_board_url("https://example.com/jobs")[0] is None
         assert extract_urls("see jobs.lever.co/northwind and https://apply.workable.com/mirror/ ok") == [
             "https://apply.workable.com/mirror/", "jobs.lever.co/northwind"]
@@ -1330,7 +1657,8 @@ def _selftest():
         res = sweep(ctx2, ns(ats="lever", max_minutes=0))
         assert res["index_progress"]["complete"], res["index_progress"]
         again = [c for c in ctx2.http.calls if "&fl=url&page=" in c]
-        assert len(again) == 6 - read_first, again        # resumed, no page read twice
+        total = 6 * len(CDX_DOMAINS["lever"])                # six pages for each Lever host
+        assert len(again) == total - read_first, again    # resumed, no page read twice
         assert res["index_boards"]["lever"] == 6
         # 3d2) an index error, then the budget runs out (fewer than INDEX_MAX_5XX failures): the
         #      summary still points at --company / --queries / --urls, not only "run it again"
@@ -1411,7 +1739,7 @@ def _selftest():
         assert "registered nurse jobs columbus" in q["queries"], q["queries"]
         assert "registered nurse careers columbus" in q["plain_queries"]
         assert "hospitals" in q["note"] and any(x.startswith("site:") for x in q["queries"])
-        # 10) a URL off the six ATSes says what to do, tracker or not
+        # 10) a URL off every supported ATS says what to do, tracker or not
         assert "open it and apply there" in off_ats_advice(tmp / "no-tracker.html")
         (tmp / "tracker.html").write_text("<script></script>")
         assert "lead row in pipeline/tracker.html" in off_ats_advice(tmp / "tracker.html")

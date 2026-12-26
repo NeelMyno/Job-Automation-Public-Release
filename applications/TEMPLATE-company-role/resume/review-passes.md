@@ -1,32 +1,24 @@
-# Review passes: Company · Role Title
+# Honesty review: Company · Role Title
 
-Always these five lenses, always this order. Run in parallel via
-`.claude/workflows/application-review.js`.
+<!-- One reviewer, once, before anything reaches you: `.claude/workflows/application-review.js`, or the
+same steps by hand (`.claude/rules/application-protocol.md` §13.1). It checks claims against your own
+records and the posting. It never judges how a sentence sounds. Add a new `## §13.1 review` block for each
+review; never rewrite an old one. -->
 
-## Lens 1: JD-fit & ATS
+## §13.1 review (<local date and time>, honesty review)
 
-[requirement-by-requirement table: JD ask → résumé line that answers it → verdict; + a
-machine-parseability note]
+résumé sha256: <`shasum -a 256` of this dossier's resume/resume.html as reviewed>
 
-## Lens 2: Recruiter 6-second screen
+### Findings
 
-[what a human's eye actually lands on first; the honest reject-on-sight risk]
+| # | Where | Kind (prose, resume or structure) | What is wrong, with the source | What was done |
+|---|---|---|---|---|
 
-## Lens 3: Hiring-manager red team
+### Open for you
 
-[read as an expert doing this job at this company; the strongest reasons to reject, stated
-plainly; then the honest counter-argument]
+<!-- Anything only you can confirm. Write "none" when there is nothing. -->
 
-## Lens 4: Honesty & defensibility
+### Verification
 
-[every claim traced to its source; anything genuinely a stretch is flagged for you to decide,
-never silently included or silently cut]
-
-## Lens 5: Voice (read-aloud)
-
-[a fresh reviewer read it aloud against knowledge-base/17-writing.md and your voice samples:
-the lines it marked and what changed; plus the `voice_check.py --sendable` exit (hard facts only)]
-
-## Integration note
-
-[what actually changed as a result of the five passes; what was rejected, and why]
+<!-- The commands run after the fixes, each with its exit code: verify_claims.py, resume_gate.py,
+voice_check.py --sendable. -->

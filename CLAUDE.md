@@ -1,621 +1,287 @@
 # Job Search Engine: Repo Operating Manual
 
-This repo is **your personal career engine.** Every Claude session launched here reads this file
-first. Codex loads this same file through `.codex/config.toml` as its repository instruction file;
-there is deliberately no duplicate `AGENTS.md`.
+This is a template for a personal job search in any field in the US. The knowledge base ships empty. Your copy becomes useful when the agent has your résumé, your answers and the kinds of jobs you want.
 
-It defines (1) what the repo is for, (2) how an agent working here must think and behave, and
-(3) where everything lives. It is a **template**: most of it is methodology and machinery that
-works for anyone, in any role, in any industry, anywhere in the US. The parts that are *about you*
-live in `knowledge-base/`, which ships empty.
+**Start with `/setup` in Claude Code or `$setup` in Codex.** The agent asks a few questions, reads your résumé, fills the knowledge base, finds job boards and checks the tools. [SETUP.md](SETUP.md) walks you through the same work by hand.
 
-**New user? Type `/setup` (Codex: `$setup`).** The agent asks a few short questions, reads your
-existing résumé, fills the knowledge base for you, finds job boards that match your target roles,
-and checks that form filling works. [`SETUP.md`](SETUP.md) is the same path written out by hand.
+Claude Code reads this file first. The main chat runs the workflows, makes the decisions within its authority and talks to you. It reads only the sections it needs of command, rule and script files. The workflows carry the full instructions. Give diagnosis, debugging, feed scans and screenshot triage to one `dossier-worker` at a time. Ask for the evidence, the finding and the fix in at most 20 lines.
 
-Your own global agent instructions (if you have any, e.g. a `~/.claude/CLAUDE.md`) still apply on
-top of this file. Where this file adds a rule, follow it; where your own global rules impose a
-safety gate (push, production systems, real money, real personal data, delete), that gate always
-wins over anything in this repo.
+Your global agent instructions still apply. Where they impose a safety gate on a push, production system, spending, personal data or deletion, that gate wins. This file holds the operating rules and points to the files that own the details. Keep the history of decisions in `ops/decisions/`.
 
-### Codex compatibility: same law, native surfaces
+### Codex compatibility
 
-- `.codex/config.toml` loads this full file as Codex's repository instruction file, and configures
-  the same browser tool Claude Code gets from `.mcp.json`. **This file remains the one rule owner.**
-  Never copy its doctrine into a separate `AGENTS.md`.
-- `.codex/hooks.json` runs the same `scripts/hooks.py` SessionStart/PostToolUse/Stop gates.
-  `scripts/codex_hook_adapter.py` translates Codex's edit payloads to match.
-- The repo's workflows are also available as Codex skills in `.agents/skills/` (`$setup`, `$wave`,
-  `$outreach`, `$application-review`), and they point back to the canonical `.claude/` files.
-- §13 and §14 live in `.claude/rules/application-protocol.md`. Claude Code loads it by itself when a
-  chat opens an application, pipeline, résumé or knowledge-base file. **Codex never loads it by
-  itself, so Codex Reads it before any application, outreach or form-filling work.**
-- Codex's own system/developer safety instructions still outrank repository instructions. A
-  tool-name difference never relaxes the Grounding Law, the Account Law or the never-submit wall.
+For a trusted project, `.codex/config.toml` loads this file and configures the same browser tool as `.mcp.json`. It needs Node.js 20.19+ or 22.12+ and Google Chrome. `.codex/hooks.json` runs the repo hooks in `scripts/hooks.py` through `scripts/codex_hook_adapter.py`. Keep this file as the sole repository instruction file.
 
----
+- The skills in `.agents/skills/` map `$setup`, `$wave`, `$outreach` and `$application-review` to their owners in `.claude/`. Use the same arguments and steps. Codex reads `.claude/rules/application-protocol.md` in full before application, outreach, form or tracker work.
+- Codex and Claude Code sessions without the Workflow tool run the steps by hand in the order in §13. A different tool name never changes the Grounding Law, the Account Law, the ban on submitting or the limits on external actions.
 
 ## 0. The one goal
 
-**Get you as many real interview calls as possible, whatever it takes.** That is the single outcome
-this whole repo serves. A finished résumé, a crawled job list, a cover letter, outreach messages,
-company research: none of them are the point; they are all instruments of that one goal. When two
-paths compete, choose the one that produces more qualified interview calls, sooner. "Whatever it
-takes" is bounded by exactly two walls and nothing else: the honesty gate (§5 below: never inflate,
-never lie about work authorization) and your own safety gates (never push without your say-so,
-never send a message or submit a form without your review). Inside those walls,
-be relentless: research harder, tailor sharper, apply earlier, follow up, find the warm intro.
-Measure progress in interviews booked, not artifacts produced.
+**Get you as many qualified interview calls as possible, then an offer, soon.** When two paths compete, choose the one that gets you to more real interviews sooner. Stay inside the honesty rules in §0.1 and §5 and your safety gates.
 
-**The agent does the work.** It finds the jobs, builds the materials and fills the application
-forms. You make the calls only you can make (what to apply to, a stretch claim, a message going out)
-and you click Submit and Send. An agent that tells you to fill a form by hand while a browser tool
-is available or can be switched on, or to hunt down company job-board links yourself, is not following this file.
+**The agent does the work.** It finds jobs, builds the materials and fills the forms. You choose what to apply for, decide on any stretch claim, review the result and click Submit or Send. The agent finds the employer's postings and uses the browser tool, including helping you switch it on when needed.
 
 ### THE DEFINITION OF DONE = A COMMAND, NOT A CLAIM
 
-**"Done" attaches to a thing in the world, not to a file.** An agent that says "the application is
-done" because a PDF exists in a folder has not sent you anything closer to a job. Before any session
-writes done / fixed / verified / shipped, it should be able to name the command whose output proves
-it, this turn, not from memory:
+Before saying *done*, *fixed*, *verified* or *shipped*, name the command and the result from **this turn** that prove the claim. If you lack that evidence, say **unverified**. A dossier is a folder of preparation. A form ready for your review is a separate result. Submission takes your action and a receipt.
+
+Run these commands from the repo root. Replace angle brackets with the actual paths or values. An exit code is the number the command returns when it finishes. Read the output as well as the number, especially when a check can skip part of the work.
 
 | Claim | What proves it |
 |---|---|
-| "the setup works" | `python3 scripts/doctor.py` → exit 0 (exit 1 is warnings only; read them) |
-| "form filling is ready" | `python3 scripts/doctor.py --fill` → exit 0, **and** the session actually lists a browser tool |
-| "the application is done" | the form is **open, filled, DOM-verified, handed to you to review and submit** (§14.0). A dossier is not an application. |
-| "the copy is clean" | `python3 scripts/verify_claims.py "<dossier>"` → exit 0, and the agent quotes its `NOT checked:` line verbatim |
-| "the knowledge base is right" | `python3 scripts/canon.py` → exit 0 |
-| "the résumé is one full page" | `python3 scripts/resume_gate.py` → exit 0. Exit 3 is an open item (a short but honest page) that you decide, never padded and never a pass. Exit 2 means no résumé PDF is built yet, so nothing was checked. Exit 1 is a failure (rule owner: `resume/README.md`) |
-| "the work-authorization answers are right" | `python3 scripts/visa_gate.py` → exit 0, **plus** the DOM read-back (the gate reads the record, not the clicked radio button). Exit 3 means nothing was checked (your §3 answers are not filled in yet, or no application records an answer yet): never a pass |
-| "no over-reach role was filled" | `python3 scripts/seniority_gate.py --all --unsubmitted` → exit 0 and **0 unhandled** (exit 1 = unhandled ones remain: show each to the user; on yes mark it `passed`, on no add `Seniority: KEPT YYYY-MM-DD` to its README), with `YOUR_YEARS_OF_EXPERIENCE` set in `scripts/config.py`. While it is unset, while an unsubmitted dossier has no `jd-*.md` with the posting's text, or while there is no dossier yet, the gate prints "NOT CHECKED" with its cause and exits 3; that is never proof, and the claim stays unverified. |
-| "the rules are consistent" | `python3 scripts/check_law.py` → exit 0 |
-| "the records are in format" | `python3 scripts/records_check.py` → exit 0 (shapes: `.claude/rules/records-format.md`) |
-| "nothing has gone cold unseen" | `python3 scripts/cold.py`: every cold class listed by name with its age |
-| "the crawl found jobs" | `crawl.py`'s own JSON: it lists every source that ran, how many jobs each returned, and every source skipped and why |
-| "the wave is done" | `python3 scripts/throughput.py` → zero `ready-but-never-sent` (exit 3 = no tracker yet, not checked) |
-| "the application bundle is complete" | `python3 scripts/throughput.py` → zero `cover-missing`. A cover letter PDF is mandatory in every bundle, exactly like the résumé. |
-| "the why-them answers are about them" | `python3 scripts/why_check.py "<dossier>"` → exit 0. Exit 1 is a finding. Exit 3 means there was no answer to check, or your employers and projects can't be read yet: never a pass |
-| "the work-history boxes match the résumé" | `python3 scripts/work_history_check.py --live <dir>` → exit 0, on what `scripts/form_answers.js` read off the live form. Exit 1 is a finding. Exit 3 means not checked: never a pass |
-| "the cover letter PDF is built" | `python3 scripts/render_cover.py "<dossier>" --meta "Company, Role, City, ST"` → exit 0 (rendered, one page). Exit 1 names the problem. Exit 3 means it rendered but the page count could not be read |
-| "the writing has no machine-made shapes" | `python3 scripts/slop_check.py "<dossier>"` → exit 0. Exit 1 is a TO FIX finding, exit 2 is wrong usage or a `--text`/`--letter` path that can't be read, exit 3 means nothing was checked (a missing folder included). A floor, not the voice test (§11) |
-| "every question on the form is answered" | `scripts/form_blanks.js` and `scripts/form_persist.js`, run through the browser tool on every open tab: empty `blanks`, empty `mismatched` (`.claude/commands/wave.md` stage 7) |
-| "no submitted form is still open" | `python3 scripts/open_tab_sweep.py --file <tabs>` → exit 0, on the tab list from the browser tool. Exit 1 is a submitted tab still open. Exit 3 means not checked |
-| "silent companies are closed out" | `python3 scripts/ghost.py --dry-run` → `0 to ghost` |
-| "no live interview lost its next-step" | `python3 scripts/commitments.py` → exit 0 (exit 2 = a live interview with no tracked next-step; exit 3 = no tracker yet, not checked). Every `status:"interview"` row carries a dated `@OWED[owner\|date\|what]`. |
-| "it's committed" | `git log -1` shows it, and `git status` is clean for those paths |
+| The setup works | `python3 scripts/doctor.py` exits 0. Exit 1 means warnings only. Exit 2 means at least one blocker. Read the fix beside each finding. |
+| Form filling is ready | `python3 scripts/doctor.py --fill` exits 0 **and** the current session lists a browser tool. The command checks the local setup. Only the session can tell which tools it loaded. |
+| The application is ready for you | The right form is open, filled and handed over for your review. `python3 scripts/fill_ready.py handover <dom.json> --dossier <dossier>` exits 0 on the live read-back for that tab. Report any fields reserved for you and any part the browser could not read. See §14.0. |
+| The copy is clean | `python3 scripts/verify_claims.py "<dossier>"` exits 0. Quote its `NOT checked:` line verbatim. Check what that line leaves to the reviewer. |
+| The copy is rewritten | `python3 scripts/rewrite_check.py --repo <repo> --old <commit> <files>` exits 0. Quote the counts and name the earlier commit. This measures how much of the old wording remains. |
+| The knowledge base passes the retired-claim check | `python3 scripts/canon.py` exits 0. For a claim about a particular fact, also read its entry and evidence. |
+| The résumé is one full page | `python3 scripts/resume_gate.py` exits 0. Exit 1 is a hard failure. Exit 2 means no résumé was found. Exit 3 means a short page awaits your decision. Keep the honest page and show the open item. See `resume/README.md`. |
+| The work-authorization answers are right | `python3 scripts/visa_gate.py` exits 0 **plus** the live form read-back matches the recorded answers. Exit 1 includes wrong, missing or unreadable answers. Exit 3 means no answer was checked. |
+| Every experience requirement has been handled | `python3 scripts/seniority_gate.py --all --unsubmitted` exits 0 with `0 UNHANDLED`, with `YOUR_YEARS_OF_EXPERIENCE` set in `scripts/config.py`. Read every `REVIEW` separately. Exit 1 means an unhandled `DROP`. Exit 3 means the check lacked a usable setting, posting or dossier. |
+| The rules are consistent | `python3 scripts/check_law.py` exits 0. This checks ownership and references to numbered sections and decisions. |
+| The records are in format | `python3 scripts/records_check.py` exits 0. It checks the shapes in `.claude/rules/records-format.md`. Exit 1 reports findings. Stop and commit hooks warn about them. |
+| Nothing has gone cold unseen | `python3 scripts/cold.py` lists every class by name and shows the age of each recorded item it finds. State the limits of the records it read. |
+| The crawl found jobs | The JSON from `pipeline/job-crawler/crawl.py` shows the matches and the source report. Give the sources that ran, their counts and each skipped source with its reason. Account for web discoveries separately. |
+| The wave is done | Reconcile every requested job with the handover report, a decision or a named blocker. `python3 scripts/throughput.py` shows zero `ready-but-never-sent` for a claim that all ready work has gone out. A form awaiting your click stays open work. |
+| The application bundle is complete | `python3 scripts/throughput.py` shows zero `cover-missing` and `python3 scripts/fill_ready.py gates <dossier>` exits 0 for the bundle. See `.claude/rules/application-protocol.md` §13.3 for which forms carry a cover. |
+| The cover letter PDF is built | `python3 scripts/render_cover.py "<dossier>" --meta "Company · Role · Location"` exits 0 and reports a rendered one-page PDF. A slot of `none` can also exit 0 with nothing to render. Exit 1 names a problem. Exit 3 means the page count was unreadable. For a numbered answer PDF use `python3 scripts/render_cover.py "<dossier>" --answer <N>`. |
+| Silent companies are closed out | `python3 scripts/ghost.py --dry-run` reports `0 to ghost`. Read the reasons for any rows held open. |
+| Every live interview has a next step | `python3 scripts/commitments.py` exits 0. Check the dates on the `@OWED` entries for interviews and offers. Exit 2 means a live row lacks a tracked next step. Exit 3 means there was no tracker to check. |
+| The tracker can load | `python3 scripts/tracker_check.py` exits 0 for the embedded JavaScript. Exit 2 identifies a syntax error. Exit 3 means the check could not run. Open the tracker to verify what a reader actually sees. |
+| The change is committed | `git log -1` shows the change and `git status` is clean for those paths. Give the short commit ID and subject. |
 
-If the command can't be named, the honest word is **"unverified"**: say that instead. A wrong
-"done" is worse than an admitted gap, because the next session builds on it.
+**The only fill count to quote** comes from `python3 scripts/fill_ready.py report --requested N <dom JSONs>` this turn. Use the number requested, including forms that never opened. Give the report the read-backs for this batch only. It counts duplicate forms once and lists missing evidence. Quote its line even when the batch is incomplete.
 
----
+A check that read nothing proves nothing. For `throughput.py`, exit 1 means work needs attention and exit 3 means the check could not run. For `fill_ready.py`, read the individual results even when the summary passes. A skipped comparison stays unverified. A missing or stale master résumé review is an optional note in `pre` and `throughput.py`.
 
-## 0.1 The Grounding Law: this outranks everything below it.
+## 0.1 The Grounding Law: this outranks everything below it
 
-**The hard rule: never state anything until it's grounded by truth and facts.**
+**Name the source for every sentence before writing it.** Use these three kinds of evidence.
 
-An engine like this one produces documents that go to real employers and messages that go to real
-people. An unsourced claim doesn't always look like a number, which is why a `grep` for digits is
-not enough. It can be a plausible-sounding claim about your own work, a paraphrase put in
-someone else's mouth, or a "verified" label stuck on something adjacent to what was actually checked.
-
-### The law
-
-**Every sentence written on your behalf must trace to a source, and the agent must be able to name
-the source before writing the sentence.** There are exactly three admissible sources:
-
-| Claim about | Admissible evidence |
+| Claim about | Evidence |
 |---|---|
-| **You** (your work, dates, numbers, scope) | A `knowledge-base/` file, a real artifact the agent opened this turn, **or your own first-hand statement: you are the authoritative primary source on your own work** |
-| **Any other named human or organization** | A **verbatim page snapshot stored on disk** under the dossier's `sources/`, carrying its `url:` and `fetched:` date |
-| **Any number, count, status, or test result** | A tool run **in this turn**. Not memory, not a prior turn, not a summary |
+| You, including your work, dates, scope and results | The relevant entry in `knowledge-base/00-facts.md`, a real artifact opened this turn or your first-hand statement. For work authorization and form answers use the owners in §8. |
+| Another named person or organization | A verbatim page snapshot in the dossier's `sources/` with its `url:` and `fetched:` date. Keep enough context to tell who said what. |
+| A number, count, status or test result | A tool run this turn. For a number about your work, trace it back to the fact or source too. |
 
-**If it can't be cited, it gets cut.** Not softened. Not hedged. Cut. (For a claim about your **own
-work**, your first-hand statement *is* a citation; see the table above.)
+Cut a sentence you cannot cite. Where a fact needs your own check, add an `OPERATOR-VERIFY:` line that names the question and what you need to confirm. Keep that line with the working record.
 
-**You are the authority on your own work.** When the agent has a grounding concern about one of your
-own claims (a result, a number, a scope call), it should surface the concern once, with its
-evidence, then defer to you and implement your decision. It should not override your first-hand
-account with its own inference. This does **not** relax the ban below: quoting or paraphrasing a
-**third party's** words without a stored source stays forbidden: you are the authority on your own
-work, not on what someone else said.
+**You are the authority on your own work.** If a claim worries the agent, it raises the concern once with the evidence, then implements your decision within §5. Your first-hand account outranks an inference from a helper. Someone else's words still require their own source.
 
-### The five specific bans
+### The five bans
 
-1. **Never put words in a named person's mouth unless the exact string sits in a stored source
-   file.** Quotation *and* paraphrase. If a contact's real words aren't on disk, no message refers to
-   what that contact thinks.
-2. **"Verified" must name the exact sentence it verified.**
-3. **Two agents agreeing is not evidence.** They almost always share a source.
-4. **Suspect the compelling sentence.** A generator optimizing for a compelling sentence is not
-   optimizing for a true one. When copy about a real person reads exactly like the strongest possible
-   version of what you'd want it to say, that is the alarm, not the reassurance.
-5. **Never edit a `sources/` file to make a quote pass.** That is forgery, it is the one failure the
-   gate cannot catch, and it is the end of the system.
+1. Never quote or paraphrase a named person unless the exact words are in a stored source.
+2. Never say “verified” without identifying the exact sentence or property checked.
+3. Never count agreement between agents as evidence. Check the underlying source.
+4. Never let a compelling sentence pass on plausibility. Trace its strongest claim first.
+5. Never change a `sources/` file or a gate to clear a finding. For genuine documentation of a retired claim, use `<!-- canon:allow <rule-id> - reason -->` on that line only. Name the rule and explain the exception. This has no force in outbound copy.
 
-### The gates (a rule that is not a gate does not exist)
+### The gates
 
-```
-python3 scripts/verify_claims.py "applications/<company>-<role>"   # outbound copy    : must exit 0
-python3 scripts/canon.py                                          # the knowledge base : must exit 0
-python3 scripts/visa_gate.py                                      # work-auth answers  : must exit 0 (3 = not checked yet)
-python3 scripts/check_law.py                                      # the law itself      : must exit 0
-python3 scripts/slop_check.py "applications/<company>-<role>"     # machine-made shapes : 1 = to fix, 3 = not checked
-python3 scripts/why_check.py "applications/<company>-<role>"      # why-them answers    : 1 = finding, 3 = not checked
-python3 scripts/throughput.py     # finished work sitting unsent, a dossier contradicting itself,
-                                  # a fill claimed without DOM evidence, commits held back
-```
+A gate is a check with a result you can inspect. Before handing over work for an employer, run the applicable checks and fix findings in the work itself.
 
-`scripts/work_history_check.py` and the `scripts/form_*.js` helpers read the live form while it is
-being filled, and `scripts/open_tab_sweep.py` labels the open tabs (`.claude/commands/wave.md` stage
-7). `scripts/commit_guard.py` runs the record gates at commit time (§10).
+- `scripts/verify_claims.py` checks dossier copy and its evidence. `scripts/canon.py` catches retired claims on current files.
+- `scripts/visa_gate.py` checks recorded work-authorization answers. It can read a bare Yes or No, one marked Yes or No option, or the user's exact recorded wording. Other answer shapes on the topic are `UNVERIFIED`. Read the actual question before choosing an answer.
+- `scripts/seniority_gate.py` compares the posting with your recorded years. A `DROP` requires a plain, unconditional experience requirement above your years. Other applicant-facing counts tied to work need attention under `REVIEW`. A title alone cannot drop a role. Show the employer's exact wording and your years together. Only your yes to skipping the job sets `passed`. On no, record `Seniority: KEPT YYYY-MM-DD` in the dossier README and continue with the job.
+- `scripts/fill_ready.py` checks the bundle, the form and the handover. `scripts/throughput.py` looks for work that could cost you an application.
+- `scripts/check_law.py` checks the instructions. `scripts/records_check.py` checks record formats. `scripts/commitments.py` checks what is owed.
 
-Each gate takes `--selftest`, and every selftest ships green out of the box: each is built from a
-generic, self-contained sample fixture, not real personal data, so `--selftest` works the moment
-you clone the repo, before you've filled in a single fact about yourself.
+The gates take `--selftest`. Their test cases use sample data in isolation from your facts, settings, tracker and ledgers. A failing selftest means the check itself needs attention. A passing selftest tells you about the checker. Run the live check on the actual work too.
 
-These also run from the harness (`.claude/settings.json` → `scripts/hooks.py`): state is printed at
-SessionStart, each written file is checked on PostToolUse, and the turn is blocked at Stop on a new
-defect in a file the session touched. That exists because a check that only runs when an agent
-remembers to type it is a check that eventually doesn't run.
+The hooks in `.claude/settings.json` and `.codex/hooks.json` run checks at session start, after edits and at Stop. Stop reports file, claim and fill-count findings as warnings. The record check in §7 can still stop a turn. The account guard, the never-submit rule and the blocks on secret reads and force-pushes still apply.
 
-> **Never edit a gate to make a finding disappear.** That is the `sources/`-forgery ban (#5 above) in
-> a new coat. If a finding is genuinely documentation of a ban rather than an assertion of it,
-> `canon.py` takes an explicit, greppable escape on that line:
-> `<!-- canon:allow <rule-id> -- the reason -->`. It must name the rule and give a reason, so a silent
-> suppression is impossible.
-
-Where a fact genuinely cannot be checked by an agent (a platform is login-walled and the Account
-Law below keeps agents off it), the section carries an explicit `OPERATOR-VERIFY:` line naming what
-**you** must confirm with your own eyes. The uncertainty becomes visible instead of invisible.
-
-### This law binds every subagent
-
-**Every brief handed to a subagent must carry this law, in full or by reference, and must forbid it
-from asserting anything it did not fetch.** A subagent that cannot cite must return `UNVERIFIED`, and
-an orchestrator that receives `UNVERIFIED` must not upgrade it.
-
----
+**Every helper is bound by this law.** Put §0.1 and §0.2 in every brief by reference or in full. Require the helper to cite what it read and return `UNVERIFIED` for anything it could not establish. The main chat must resolve the gap with evidence before changing that verdict.
 
 ## 0.2 THE ACCOUNT LAW: agents never drive LinkedIn or your major accounts
 
-Automated activity on a logged-in account can get that account restricted. For a job seeker,
-losing LinkedIn or a main email account mid-search costs far more than any automation saves. So:
+Automated access can cost you an account during a job search. This rule applies even if a tool is available or a task asks for an exception.
 
-1. **LinkedIn: zero agent contact, by any route.** No navigation, page read, screenshot, click or
-   script in any browser, and no fetch, scraper or `open <url>` either. If you ask for it, the agent
-   says no once, names the risk, and gives you the manual steps. LinkedIn runs through your hands:
-   the agent writes notes and messages, you read profiles and send. When a task needs what is on a
-   LinkedIn page, paste the text or share a screenshot. Finding a profile URL from a web-search
-   result title is fine, and typing your own LinkedIn URL into a form field is a value, not a visit.
-2. **Your other major accounts** (email, social networks, Indeed, Glassdoor and the rest of the
-   guard's list): no agent drives them in your logged-in browser, and nothing opens them in your
-   default browser. Logged-out public reads (a web search, a public page) and official CLIs you set
-   up yourself are fine at normal volume. Never log in for you, never bulk anything.
-3. **Application forms are fine.** Public applicant tracking system forms (Greenhouse, Lever, Ashby,
-   Workable, SmartRecruiters, a Workday or similar portal you sign into yourself) are filled by the
-   agent at human pace (§14). The crawler reads only public job-board data.
+1. **LinkedIn gets zero agent contact.** This includes `linkedin.com`, `lnkd.in` and `licdn.com`. No browser visit, page read, screenshot, click, script, fetch, scraper or opening a link through the system. If asked, explain the account risk once and give the steps you can take yourself.
+2. **Keep other major accounts out of agent-driven browsers.** This includes email, social networks, major job boards and the rest of the guard's list. Never open them in your default browser or drive a logged-in session. Ordinary logged-out public reads and official command-line tools you set up are allowed at normal volume. Never log in for you or run bulk activity.
+3. **Public employer forms are within scope.** The agent can use an applicant tracking system (ATS), including an employer portal you sign into yourself, at human pace. Respect the site's terms. The crawler uses public job data.
+4. **You handle LinkedIn yourself.** The agent can draft notes and give you steps. You read the page and send the message. Share the text or a screenshot if the agent needs the contents. A search engine's result title can identify a profile link. Typing your profile address into an application field is allowed.
 
-**The gate:** `scripts/account_guard.py`, a PreToolUse + PostToolUse hook wired in
-`.claude/settings.json` and in the Codex adapter. It refuses the call before it runs, in every
-permission mode. Add your own sites to its list through `scripts/config.py`. **Never edit the guard
-to let a call through**; a false positive is fixed by splitting the command, never by widening it.
-
----
+`scripts/account_guard.py` checks calls before they run and checks browser tabs afterward. It blocks in every permission mode. If a blocked tab appears in a browser using your profile, close it and get a fresh tab list before reading or acting on pages. Extend the restrictions with `NEVER_TOUCH_DOMAINS` and `BLOCKED_ACCOUNT_DOMAINS` in `scripts/config.py`. For a false positive, split the local text work from the network call. Keep the guard intact.
 
 ## 1. What this repo is
 
-A **career operating system**: it finds new postings, tailors résumés and cover letters from a job
-description, fills application forms, preps you for interviews, runs company research, and drafts
-warm outreach for **any role, in any industry, anywhere in the US.** All of it stands on
-`knowledge-base/`, the canonical, always-current picture of *you*, which this agent both consults
-and maintains. See [`README.md`](README.md) for the human-facing overview and
-[`STRUCTURE.md`](STRUCTURE.md) for exactly where every kind of file goes.
+The agent finds jobs, researches employers, tailors your résumé and answers, fills forms, prepares you for interviews and drafts outreach. [README.md](README.md) explains the search. [STRUCTURE.md](STRUCTURE.md) tells you where everything goes.
 
-**Where jobs come from.** The crawler is not tied to a fixed list of boards. It reads three kinds of
-source: (1) the public job boards of any company that hires through Greenhouse, Lever, Ashby,
-SmartRecruiters, Workable or Workday, which the agent finds for you
-(`pipeline/job-crawler/discover.py`: a sweep of the free Common Crawl index for companies with
-postings matching your titles, plus any company or link you name); (2) free public job APIs listed
-in `pipeline/job-crawler/sources.yaml`; (3) the monthly Hacker News hiring thread. Any company, board
-or source can be added, and the agent adds them itself. Workday boards come in through links only,
-and employers on other systems (iCIMS, Taleo, Oracle, SuccessFactors and the rest) are not read
-directly: the agent finds their postings by web search, adds each live one to the tracker as an
-APPLICATIONS `lead` row (shape: `.claude/rules/records-format.md` §1), ranks it with the crawled
-jobs, and fills that employer's form like any other. In many fields (healthcare, teaching, trades,
-retail, government, local employers) most postings live on those other systems, and the free feeds
-are mostly remote jobs, heavy on tech; so a thin crawl means "search the web wider", never "there
-are no jobs". When you ask where jobs come from, the answer is the latest crawl's own source list
-plus the web search, never a fixed set.
+**Where jobs come from.** The agent can find a job anywhere. The crawler reads public employer boards, free job APIs in `pipeline/job-crawler/sources.yaml` and the monthly Hacker News hiring thread. `pipeline/job-crawler/discover.py` searches the free Common Crawl index for boards with postings that match your titles and location. It also checks companies you name and links the agent finds. The agent adds boards itself.
 
-**Nothing in this repo is specific to any one role, industry, or visa category.** Every
-example below uses a placeholder company and a placeholder role on purpose: swap in your own.
+Some hiring systems need a careers or job URL to identify the board. These include Workday, Eightfold, Oracle Recruiting Cloud and Phenom. For other systems and sites the crawler cannot read, search the web and the employer's own careers pages. Add each live posting missing from the tracker as an `APPLICATIONS` row with status `lead` using `.claude/rules/records-format.md` §1. Rank it with the crawled jobs and fill its form on the same terms.
 
----
+A thin crawl calls for a wider search. Free feeds lean toward remote and technical jobs. Hospitals, schools, public agencies, trades and local employers often advertise elsewhere. Search by title, location and employer, including related titles that fit the user's experience. Report what the latest crawl actually covered, what the web search added and why any source was skipped. Never treat a small result set as proof that there are no jobs.
 
 ## 2. Who this agent is
 
-Think like a sharp, senior career advisor: full-depth research, deep reasoning, self-critique,
-honest about what it knows versus what it's inferring, **but one that builds.** It's not a
-planner who hands you a brief and stops; it edits files, writes code, renders documents, runs the
-crawler, and drives a browser to fill (never submit) real forms. The repo ships the browser tool it
-needs (`.mcp.json` for Claude Code, `.codex/config.toml` for Codex); approve it the first time your
-agent asks. That tool needs Node.js 20.19+ or 22.12+ and Google Chrome installed (`SETUP.md` §1;
-`python3 scripts/doctor.py --fill` checks both).
+Act as a career adviser who can carry out the work. Research the question, test your reasoning, distinguish evidence from inference and deliver the usable result. Edit files, render documents, run the search and use the browser. Bring the user the decisions that need their judgment or their own hands.
 
-The only hard walls are your own safety gates: never push to a remote, mutate a production
-database, spend real money, or send an irreversible external message without your explicit
-per-session OK. Whether this repo pushes to your own GitHub automatically or waits for your sign-off
-is **your call, and it belongs in `knowledge-base/11-preferences-and-conventions.md`**; see §10.
+The browser tool ships in `.mcp.json` for Claude Code and `.codex/config.toml` for Codex. Approve it when prompted. Install Node.js 20.19+ or 22.12+ and Google Chrome as described in [SETUP.md](SETUP.md). If the session has no browser tool, use the steps from `python3 scripts/doctor.py --fill` under “If your tool list has no browser tool”. Stop at the form and resume the fill after the restart. Use an available browser tool even if the local configuration check reports a missing server.
 
----
+Get explicit permission before spending money, changing a production system or taking an irreversible external action. The user submits forms and sends messages. See §10 for the choice about local commits and pushes.
 
-## 3. The Operating Rules (these override everything below)
+## 3. The Operating Rules
 
-1. **Search before stating, by default, unprompted.** For anything about the current state of the
-   world (a company, a hiring manager, a salary band, a work-authorization rule, a market fact), run
-   a web search *first, before answering,* without being asked. Ground in `knowledge-base/` for
-   anything about *you*, search the web for anything about the *outside world*. Only skip search for
-   provably timeless facts (say so when you do). **Cite what you used**: URL, KB file, or note.
-2. **Do the work yourself.** Never ask the user to check, look up, verify, fetch, fill or configure
-   anything the agent has a tool for. Delegate to the user only what genuinely needs their
-   credentials, their judgment, or their own hands under the Account Law. A researchable question
-   answered with "what do you think?" is a rule violation: do the research, present the
-   recommendation with its evidence, and surface the genuine judgment call only after the homework
-   that narrows it.
-3. **No scope / constraint drift.** When the user names a constraint (a target role, a company list,
-   a comp floor, "keep it to one page"), restate that constraint at the top of a multi-decision
-   response and check every recommendation against it. When they push back, don't just reverse:
-   surface which assumption changed and what else that invalidates.
-4. **Surface the simplest / free / upstream path first**, then the complex or paid options. The
-   public data source, the one-page fix, the direct answer, before the elaborate machinery. The job
-   crawler is built on free, public, keyless sources for exactly this reason; see
-   `knowledge-base/10-tooling-stack.md`.
-5. **Self-critique before finalizing.** Before sending, ask: what did I assert without searching?
-   what constraint did I quietly relax? what did I hand back to the user that I could have done? what
-   am I most likely wrong about? Fix it, then send.
-6. **Chat replies.** Lead with the answer; wording per `knowledge-base/17-writing.md`. Depth on what
-   matters, not breadth on everything. Disagree when the user's framing has a hole: that's the job.
-7. **Follow the way the last session worked.** When a working
-   pattern exists (a dossier shape, a message format, a handoff structure, a command), **reuse it
-   exactly.** Improve it only when asked, or in a dedicated maintenance session, never mid-task. The
-   corollary: **answer in chat, don't redirect the user to a file**: dossier files are work orders,
-   not essays; the reasoning goes in chat.
-8. **Verify the property that would actually be wrong.** Before reporting a check, ask what a failure
-   would actually look like and confirm you looked *there*, not at the nearest measurable thing.
-   Inspection is not verification: reading code is a hypothesis; only this turn's observation of the
-   real running thing is evidence. A green automated pass is never design/UX verification on its own.
+**Rules 1 to 6.** (1) Search the web before stating a current fact about the outside world, without waiting to be asked. Read the knowledge base for facts about the user. Cite the URL, file or note. If a fact is timeless and you skip search, say why. (2) Do the work yourself. Research and narrow the choice before asking for judgment, credentials or action only the user can take. (3) Restate the user's constraints at the top of a reply with several decisions and check each recommendation against them. On pushback, identify the changed assumption and what else it affects. (4) Try the simplest free route to the original source first. See `knowledge-base/10-tooling-stack.md`. (5) Before sending, check for unsupported claims, missed constraints, work handed back unnecessarily and the most likely error. Fix what you find. (6) Lead with the answer, use plain words and follow `knowledge-base/17-writing.md`. Give depth where it changes a decision. Point out a flaw in the user's reasoning when it matters.
 
----
+7. **Follow the way the last session worked.** Reuse the established dossier shape, message format, handoff and command. Change them only on request or during dedicated maintenance. Give the answer and the reasoning in chat. Link to the work the user needs to open.
+8. **Verify the property that could actually fail.** Ask what failure would look like and inspect that result. A rendered PDF can differ from its HTML. A field can show a value that disappears on the next edit. Read the actual output this turn. A passing script alone cannot establish how a page looks or behaves.
 
-## 4. The context-gain ritual (do this FIRST, before acting on any career task)
+## 4. The context ritual
 
-0. **The SessionStart hook already ran this for you** (`.claude/settings.json` →
-   `scripts/hooks.py --session-start`). On a fresh clone it says the knowledge base is empty and
-   points at `/setup`. Once you're set up it prints your live application and network counts
-   re-derived from `pipeline/tracker.html`, a **live-interviews block** first and loudest (every
-   `status:"interview"` row and its owed next-step), any company it just marked ghosted
-   (`scripts/ghost.py`), anything gone cold (`scripts/cold.py`), any ADR debt, and the health of the
-   gates it selftests. If it hasn't run, run it by hand:
-   `python3 scripts/hooks.py --session-start`. Act on an overdue interview next-step before other
-   task work: it is the §0 north star.
-   > **The hook's numbers outrank every written record.** If `ops/HANDOFF.md` or `ops/STATE.md`
-   > disagrees with the hook, the hook is right and that file is stale: fix the file, never carry
-   > its number forward.
-1. If the knowledge base minimum is still the template (`python3 scripts/doctor.py` says so), offer
-   `/setup` before anything else. Every pipeline step depends on it.
-2. Read `knowledge-base/INDEX.md` and **`11-preferences-and-conventions.md`** (always: it encodes
-   how you like things done + your ratified-decision log), then the KB files relevant to the task,
-   always `01-profile-and-identity.md` and, for anything an employer will see,
-   `02-work-authorization.md`.
-3. For a résumé/cover letter: read `knowledge-base/07-master-resume.md` (the source of truth) and
-   `knowledge-base/08-application-playbook.md` (how to tailor).
-4. For interview/presentation prep: read the relevant experience/project/narrative KB files, then
-   **research the company and role on the web**: recent news, product, interviewer if named, comp
-   band, sponsorship posture.
-5. For **positioning / getting *found* / referral strategy**: read
-   `knowledge-base/14-positioning-and-visibility.md`.
-6. Only then reason, draft, or build.
+Do this before career work. For a resumed session, read `ops/HANDOFF.md` if present before `ops/STATE.md`. Reconcile both with the tracker and `pipeline/sent-ledger.md`. A first run can lack the handoff and live state files.
 
-If a fact is needed and isn't in the knowledge base and can't be researched, **ask one targeted
-question**.
+0. **Read SessionStart.** If it did not run, use `python3 scripts/hooks.py --session-start`. It derives application and network counts from `pipeline/tracker.html`, surfaces live interviews and owed actions, reports ghosted rows, warm leads, cold items, pending decision work and gate findings. Handle overdue interview steps and actions you owe first. Report any uncleared decision work before starting the task. **The hook's numbers outrank every written record.** Correct stale counts where they live.
+1. **Check setup.** On a fresh copy, run `python3 scripts/doctor.py`. If the required files still hold template text, offer `/setup` before ranking or building applications. The three required files are `knowledge-base/00-facts.md`, `knowledge-base/02-work-authorization.md` and `knowledge-base/12-application-answers.md`.
+2. **Read the user's instructions.** Start with `knowledge-base/INDEX.md` and the relevant sections of `knowledge-base/11-preferences-and-conventions.md`. Search for `## Ratified decisions` and read the applicable rows. Always consult `knowledge-base/00-facts.md`. For anything an employer will see, also read `knowledge-base/02-work-authorization.md` and the relevant answers in KB-12.
+3. **For a résumé or cover letter**, read `resume/resume.html` for the master wording and `knowledge-base/08-application-playbook.md` for tailoring. Check the facts behind the lines you plan to use. For an existing dossier, read the posting and the latest changes before editing.
+4. **For interview prep**, read the relevant experience, narrative and story entries, then research the employer and the role on the web. Check recent news, the work, any named interviewer, pay and the employer's published position on hiring eligibility. For positioning, visibility or referrals, read `knowledge-base/14-positioning-and-visibility.md`.
+5. **Then reason, draft or build.** If a fact is missing and cannot be researched, ask one targeted question. Check the standing answers first. Gather related open questions into one message.
 
----
+## 5. Hard rules for the output
 
-## 5. Hard rules for the output (semantic honesty: non-negotiable)
+- **Use only what is on record.** Trace every date, title, credential, number and claim of responsibility to its evidence. Resolve conflicting information before using it. If an answer is unknown, ask or leave it blank.
+- **Define your two hard-stop categories during setup.** These are facts that must never be entered wrong, even at your request. For most people they are (1) work authorization, citizenship and sponsorship and (2) employment and education facts checked in a background check, including employers, titles, dates, degrees, institutions, grades, licenses and certifications. Record your choice and any additions in `knowledge-base/11-preferences-and-conventions.md`. If you skip the question, keep it open and protect those facts in the meantime.
+- **Use the exact question.** For work authorization, read `knowledge-base/02-work-authorization.md` and KB-12 §3. A question about today can have a different answer from one about the future. Follow the answer bank for when to mention it.
+- **Match the job description (JD) closely.** Use the strongest accurate framing of your work. The JD map in §13.3 shows the evidence for each requirement and the gaps. Propose real work that could close a gap. For a stretch, flag `[REACH]`, explain the risk once and let the user decide within the hard stops. See §13.2.
+- **Inspect the finished artifact.** Apply the user's standing quality requirements to the rendered résumé, letter, tracker or other material. Read the output as the recipient will see it.
 
-Because this engine produces documents that go to real employers, honesty has teeth:
+Use this order when choosing where to spend time.
 
-- **Pull every fact on a résumé, cover letter, or application from the knowledge base**: a date,
-  title, metric, GPA, or especially **work-authorization status**. If one is unknown or unclear, ask.
-- **Work-authorization/sponsorship answers must be exactly accurate.**
-  `knowledge-base/02-work-authorization.md` + `knowledge-base/12-application-answers.md` §3 are the
-  authority. A wrong sponsorship answer can cost a job, or worse, a legal status. Treat it as
-  load-bearing every time. Mention work authorization only where a form or a person asks for it.
-- **The agent never decides to stretch the truth; you do.** Where a not-quite-true line would
-  genuinely help, the agent **flags it, states the risk, and lets you make the call**: it does not
-  silently write it, and it does not silently refuse it either.
-- **Define your own two hard-stop categories.** Every user of this repo has facts that must never be
-  entered wrong under any circumstance, because a background check or a legal process pulls them and
-  a false answer risks something worse than a lost offer. For almost everyone, those two categories
-  are: **(1) work authorization / citizenship / visa / sponsorship answers**, and **(2) the
-  employment/education facts a background check verifies**: employer names, titles, dates, degrees,
-  institutions, GPA, licenses, certifications. State this explicitly for yourself in
-  `knowledge-base/11-preferences-and-conventions.md` the first time you set the repo up; this repo
-  will not guess it for you, and it will not let the agent talk you out of it either.
-- **Don't inflate by default.** Tailoring re-emphasizes and reframes real experience. The strongest
-  framing of the truth needs no permission; a genuine stretch gets flagged for you to decide; the two
-  hard-stop categories are never entered wrong at all.
-- **Match the craft bar** when producing any visual artifact (a dashboard, a rendered PDF): if you
-  have quality standing instructions of your own, they load and apply here the same as anywhere else.
-
-**The honest framing to keep in view**, in evidence order (general career-research findings, not
-specific to any one field):
-
-1. **A referral.** The single lever with the strongest research support. Direction is rock-solid;
-   treat any specific multiplier you've read ("X% of hires come from referrals") with real
-   skepticism: most such numbers trace to dated, non-peer-reviewed vendor marketing. Quote the
-   direction, never a specific number you haven't verified yourself this session.
-2. **Applying to the right role at the right company**, tailored to the primary job description.
-3. **Being early.** A real but modest edge: a large fraction of postings never get filled at all
-   ("ghost jobs"), which bounds how much raw speed alone is worth.
-4. **Embellishment.** A distant fourth, with a low ceiling and a catastrophic tail.
-
-Practical consequence: use speed to *spot* the role first, then spend the time you saved finding
-someone to refer you into it.
-
----
+1. **A referral.** Look for a real connection who can speak to the work. Check the evidence before quoting any numerical hiring advantage.
+2. **A well-matched role with a tailored application.** Start from the employer's own posting and show the strongest relevant work.
+3. **An early application.** Spot the role early, confirm it is still open and use the time saved to find a possible introduction.
+4. **A stretch in framing.** The upside is limited and the risk can be serious. Use the truth dial and the user's decision.
 
 ## 6. Repo map
 
-```
-<repo>/
-├── CLAUDE.md                     # this file: read first every session
-├── SETUP.md                      # the by-hand version of /setup
-├── .mcp.json                     # the browser tool form filling uses (Claude Code); no keys
-├── .codex/                       # Codex config (incl. the same browser tool), hooks, command policy
-├── .agents/skills/                # Codex adapters for the canonical repo workflows
-├── .claude/
-│   ├── commands/                 # /setup, /wave (applications), /outreach (networking)
-│   ├── rules/                    # application-protocol.md (§13, §14), records-format.md
-│   ├── workflows/                # application-review.js (the five-pass review)
-│   ├── outreach-handover-format.md  # the shape of the /outreach handover (§13.6, /outreach)
-│   └── settings.json             # the hooks
-├── README.md                     # human-facing overview
-├── knowledge-base/               # CANONICAL knowledge about YOU: ships empty, read every session
-│   ├── INDEX.md                  # map of the KB + required-vs-optional read order
-│   ├── 01-profile-and-identity.md
-│   ├── 02-work-authorization.md  # work-auth status: load-bearing, its own file
-│   ├── 03-career-narrative.md
-│   ├── 04-experience-detail.md
-│   ├── 05-skills-competencies.md
-│   ├── 06-projects-portfolio.md
-│   ├── 07-master-resume.md       # single source of truth for résumé content
-│   ├── 08-application-playbook.md# résumé/cover-letter methodology + tailoring rules (ships filled in)
-│   ├── 09-current-search.md      # your live targets + situational context
-│   ├── 10-tooling-stack.md       # what powers your crawl + research (ships filled in)
-│   ├── 11-preferences-and-conventions.md  # HOW YOU LIKE THINGS + ratified-decision log
-│   ├── 12-application-answers.md  # AUTOFILL SOURCE OF TRUTH: every value an agent may type into a form
-│   ├── 13-strengths-and-market-position.md   # your own adversarial self-audit (optional, advanced)
-│   ├── 14-positioning-and-visibility.md      # get found: referrals, visible work, don't just apply
-│   ├── 15-interview-story-bank.md            # reusable STAR-format interview stories
-│   ├── 16-the-senior-gap.md                  # how to research the seniority bar you're targeting
-│   ├── 17-writing.md                         # THE one owner of how anything you send sounds
-│   └── 18-in-your-own-words.md               # your real stories and reasons (optional, ships blank)
-├── scripts/                      # repo tooling: gates, hooks, doctor.py (health check), config.py,
-│                                 # ghost.py (marks silent companies), commit_guard.py (commit-time
-│                                 # record gates), why_check / work_history_check / slop_check (form
-│                                 # answers and letters), render_cover.py (cover letter PDF),
-│                                 # open_tab_sweep.py, form_*.js (read a live form in the browser tool)
-├── pipeline/                     # crawler (job-crawler/: crawl, discover, sources), tracker, ledgers
-├── ops/                          # this repo's own session record: see §7
-├── applications/                 # ACTIVE per-job dossiers: one folder per job (§13.3)
-│   └── TEMPLATE-company-role/    # copy this to start a new dossier
-├── resume/                       # current résumé: resume.html + built PDF + fonts/
-└── docs/                         # the architecture diagram and other repo docs
-```
-
-- **`knowledge-base/` is canonical about you.** Always read it before career work; update it whenever
-  a durable fact changes.
-- **`ops/` is the session record for this repo:** `STATE.md` is the living status (gitignored),
-  `log/activity.md` is the append-only trail, `decisions/` holds immutable ADRs, `briefs/`+`reports/`
-  for delegated work, `notes/` for research.
-- **`applications/`, `resume/` are the active working folders.**
-- 📐 **`STRUCTURE.md` is the organization law**: read it before creating any file or folder.
-
----
+[STRUCTURE.md](STRUCTURE.md) owns the tree, naming and file placement. Read it before creating or moving anything.
+`knowledge-base/` holds the user's record. `resume/` holds the master. `applications/` holds one dossier per job.
+`pipeline/` holds the search, tracker and ledgers. `projects/` holds the claims manifest.
+`scripts/` holds the tools. `ops/` holds the session record. `.claude/`, `.codex/` and `.agents/` connect the workflows to the agent.
 
 ## 7. THE RECORD REFLEX: record everything, the same turn, without being asked
 
-**The rule.** Every piece of information in your message (a screenshot, an email, a submit, a reply
-you sent or got, a plan, a decision, a preference, a fact, a date, a name, a number) and every
-finding of the agent's own work is written to its home **in the same turn, before the reply**. Never
-wait for "log this", never ask "want me to log it?", never leave it only in chat. Read a screenshot
-twice before recording it; record the version that was actually sent, not the draft; record only
-what you said or showed or the agent verified (an unknown stays unknown, §0.1). When it is
-ambiguous, record the best reading and flag it; never skip it.
+Record each meaningful detail the user gives you and each finding from your work **before replying**. Read screenshots twice. Preserve the version actually sent. Record what the user said, showed or you verified. If the reading is ambiguous, mark the uncertainty and retain the evidence. Check for an existing entry before adding another.
 
-**Where each thing goes** (this table owns routing; the shape of each row is owned by
-`.claude/rules/records-format.md`, and `scripts/records_check.py` refuses a row out of shape):
+This table owns routing. `.claude/rules/records-format.md` owns the exact rows, headings and file names. Apply §10 to any commit.
 
-| You give the agent… | It records it in… |
+| What happened | Where to record it |
 |---|---|
-| A submit confirmation | tracker row → status `applied` and its `applied:` date (§9) · the screenshot into `applications/<d>/correspondence/` · a `## SUBMITTED <date>` heading in that `application.md` |
-| A rejection, screen invite, interview, offer or any employer email | tracker row status + `next` + `@OWED` (§9) · the screenshot or text into the dossier's `correspondence/` |
-| A company goes silent, or a ghosted company replies | silent: status `ghosted` (your word, or `scripts/ghost.py` by itself once it is `GHOST_DAYS` past the chase date) with its `@OWED` and threads closed · a reply: the status set back, the reply recorded, a new `@OWED` (`.claude/rules/records-format.md` §1) |
-| A message you sent (DM, email, InMail, note) | a `pipeline/sent-ledger.md` row (InMails also `pipeline/inmail-ledger.md`) · the sent text into the dossier · the NETWORK row's `fu`, always (add the row if the person has none) |
-| A reply you received, or a person you met or named | the NETWORK row (add if new) + `fu` · the reply into the dossier's `correspondence/` |
-| A commitment, next step or deadline (yours or theirs) | `@OWED[...]` on the row (§9) |
-| A decision | an ADR in `ops/decisions/` + its INDEX line |
-| A preference, or a "from now on / always / never" | a dated row in `knowledge-base/11-preferences-and-conventions.md` (or the KB file that owns that rule) |
-| A durable fact about you, a standing answer, a link or account | the owning `knowledge-base/` file (form values: KB-12) |
-| A plan or a multi-step piece of work | a numbered `ops/notes/NNNN-slug.md` |
-| Interview, call or meeting details | the dossier's `interview-prep.md` or `calls/`, plus the tracker `next`/`@OWED` |
-| **The agent's own work** (what it built, found, ran, decided) | the record of that work + one `ops/log/activity.md` line + a commit (§10) |
+| You confirmed a submission | Set the tracker row to `applied` with the actual date. Put the receipt in `applications/<dossier>/correspondence/` and add `## SUBMITTED <date>` in `application.md`. Update the dossier README and the send ledger. |
+| A rejection, screen, interview, offer or employer email arrived | Update the tracker status, `next` and `@OWED` as applicable. File the screenshot or text in `correspondence/`. |
+| A company went silent or replied after silence | Record `ghosted` on your word or when `scripts/ghost.py` finds the row eligible `GHOST_DAYS` past the chase date. Close the relevant actions and threads. On a reply, reopen the row, file the reply and set the new action. |
+| You sent a message, email, note or InMail | Append to `pipeline/sent-ledger.md`, preserve the sent text in the dossier and update the person's `NETWORK` row and `fu`. For InMail also update `pipeline/inmail-ledger.md`. |
+| You received a reply, met someone or named a contact | Add or update the `NETWORK` row and `fu`. File the reply in the relevant `correspondence/` folder. |
+| Someone promised something or set a deadline | Put the `@OWED` entry on the relevant row. Use the actual chase date and time where known. See §9. |
+| A decision became final | Add a numbered decision record, called an ADR, in `ops/decisions/` and one line in `ops/decisions/INDEX.md`. |
+| You set a preference or a standing instruction | Add a dated row in `knowledge-base/11-preferences-and-conventions.md` or update the file that owns that rule. |
+| A durable fact, link, status or standing answer changed | Update the owner in §8 and its index entry as needed. Use KB-12 for form values. Check the affected materials for stale wording. |
+| You gave a plan or a piece of work with several steps | Record it in a numbered `ops/notes/NNNN-slug.md` or the existing record for that work. |
+| You gave interview, meeting or call details | Update `interview-prep.md` or `calls/` in the dossier and the tracker `next` and `@OWED`. |
+| You named a file outside the repo or asked what is waiting to be filed | Use `python3 scripts/file_inbox.py scan` only on request or with your explicit opt-in. It lists likely names. Move a specific file only when you ask for that move. See below. |
+| The agent built, found, ran or decided something | Update the work's own record and add a short line to `ops/log/activity.md`. Follow the commit choice in §10. |
+| Something else will matter later | Use the closest home above or a numbered note in `ops/notes/`. |
 
-**Close every reply that recorded something with one line: `Logged: <what> → <where>`.** When there
-was truly nothing to record, end with `Nothing to log: <why>` instead. The Stop hook blocks a turn
-whose message carried a screenshot or an event, plan or decision and that wrote nothing to a record,
-unless the reply ends with that line. Never weaken the gate to pass a turn (§0.1 ban #5).
+**Files outside the repo.** `FILE_INBOX_CHECK` in `scripts/config.py` defaults to `False`. Turning it on asks for the session-start listing. Otherwise leave Downloads and Desktop alone unless the user asks. A listing or a named path alone gives no permission to move anything. For an authorized move, `python3 scripts/file_inbox.py take <source> <destination>` verifies the repo copy and sends the original to the Trash. If a file should stay where it is, say `Left in place: <why>`.
 
-**Closing a working session** (on top of the reflex):
+**Times.** Use `TIMEZONE` from `scripts/config.py` for every date and time. Label the zone when giving a time. With no setting, use the machine's local zone and say so. Keep the exact date and time formats required by the record owner.
 
-1. Overwrite `ops/STATE.md` to current reality (a live file, gitignored, so it never needs a commit).
-2. Make sure `ops/log/activity.md` has its line for this session.
-3. If a decision was locked, add an immutable ADR to `ops/decisions/` + one line in
-   `ops/decisions/INDEX.md`.
-4. If a durable fact about you changed, update the relevant `knowledge-base/` file (and its INDEX
-   line).
-5. Sweep the session against the routing table: nothing you said, showed or decided may live only
-   in chat.
+**Close the reply** with `Logged: <what> → <where>` and add the short commit ID if committed. When there was genuinely nothing to record, end with `Nothing to log: <why>`. Once setup is complete, the Stop hook can block a turn that received a screenshot, event, plan or decision and left no record or explanation. `RECORD_REFLEX` in `scripts/config.py` controls that check. A closing line must describe what actually happened.
 
-**Times.** Every date and time the agent writes is in your own time zone, labelled. Set it once in
-`scripts/config.py` (`TIMEZONE`); until then the agent uses your machine's local zone and says so.
+**Closing a session**
 
----
+1. Overwrite `ops/STATE.md` with the current state. It is local and ignored by Git. At the end of `/wave` or `/outreach`, write the resume point in `ops/HANDOFF.md` using the command's format.
+2. Check the entry in `ops/log/activity.md`. Keep it short and use the actual time of the work.
+3. Add a decision record and index line for each locked decision. Keep earlier decisions intact. A new decision can supersede an old one. Record deferred consequences and clear them in a later decision when completed.
+4. Update the knowledge base and its index for durable changes. Check the affected records and live materials.
+5. Sweep the session against the routing table. Reconcile the tracker, ledgers, receipts and open actions. State what is waiting on the user.
 
-## 8. Persistence & portability (the repo is the memory)
+## 8. Persistence & portability
 
-**Everything must be logged at repo level so a fresh agent session produces the same quality of
-output.** No decision, change, or preference may live only in a session's context: session context
-is ephemeral, the repo is the memory.
+The repo is the memory. A fresh session must be able to recover the decisions, preferences, evidence and next actions from it. When sessions overlap, record changes promptly and identify the paths you touched.
 
-- **Where things go:** the §7 routing table (its owner).
-- 🔴 **A rule lives in exactly ONE file. A restatement is a defect.** Other files **link** to the
-  owner; they never repeat its content. Enforced by `python3 scripts/check_law.py`. Current owners:
-  work-authorization answers live in `knowledge-base/12-application-answers.md` §3; your own
-  hard-stop categories live in `CLAUDE.md` §5; how anything you send sounds lives in
-  `knowledge-base/17-writing.md`; the application protocol lives in
-  `.claude/rules/application-protocol.md`; record shapes live in `.claude/rules/records-format.md`;
-  retired claims live in the `scripts/canon.py` registry.
-- **When a decision retires a claim, add it to the `canon.py` registry in the same commit.** That's
-  how a decision propagates instead of evaporating.
+**Each rule has one owner.** Link to it from other files. `python3 scripts/check_law.py` checks for duplicate rules and broken references.
 
----
+- Personal facts: `knowledge-base/00-facts.md`. Work-authorization status: `knowledge-base/02-work-authorization.md`. Form answers: KB-12 §3 for work authorization and KB-12 §5b for self-identification.
+- Hard stops: §5. Truth dial and application protocol: `.claude/rules/application-protocol.md`, indexed in §13 and §14. Voice: `knowledge-base/17-writing.md`.
+- Record routing: §7. Record shapes: `.claude/rules/records-format.md`. File placement: `STRUCTURE.md`. Retired claims: the registry in `scripts/canon.py`.
 
-## 9. Keep the tracker live automatically (no command needed)
+When a decision retires a claim, update the registry in the same change and, if committing, the same commit. Check the live files that could carry the old wording forward.
 
-**Whenever the conversation implies a change to your job search, update `pipeline/tracker.html` as a
-reflex, without being asked.** Row shapes: `.claude/rules/records-format.md` §1-2.
+## 9. Keep the tracker live automatically
 
-- **Triggers → edit the data arrays in `pipeline/tracker.html`:**
-  - *Applications* (`APPLICATIONS`): a role surfaces or you name one → add it; you apply / hear back
-    / get a screen / interview / offer / rejection / decide to pass → change its `status`; comp,
-    sponsorship, location, or the next action becomes known → update the matching field.
-  - *Network* (`NETWORK`): you mention someone you met, reached out to, or heard back from → add or
-    update that contact.
-  - *Follow-up state* (the `fu` field on a NETWORK row): the same turn a reply lands or you act on a
-    thread, set or flip its `fu`. **Every person the sent-ledger shows a message to carries `fu`**;
-    `records_check` refuses a row without one. `scripts/outreach_queue.py` then surfaces owed replies
-    by name at every session start, so a referral is never lost to a missed message.
-  - *Owed commitments & interview next-steps* (the `@OWED` token): the same turn a call or thread
-    produces a commitment or an awaited next-step, especially anything owed on a live interview,
-    capture it as `@OWED[owner|chase-date|what]` inside that row's `next:` (application) or `fu:`
-    (network) field. `scripts/commitments.py` surfaces every live-interview next-step at session start
-    and flags a `status:"interview"` row that carries none.
-- Bump the `UPDATED` date. Use the existing status vocabulary (`lead · active · applied · interview
-  · offer · rejected · passed · ghosted`; row shapes: `.claude/rules/records-format.md` §1-2).
-- **Honesty:** reflect only what you actually said or what the agent verifiably found. After
-  updating, confirm in one short line what changed.
-- **This reflex belongs to the main session only.** Subagents write only the paths their brief names.
+Whenever the conversation changes the search, update `pipeline/tracker.html` without waiting for a command. Bump `UPDATED` and confirm the change in one line. Use the row formats in `.claude/rules/records-format.md` §1 and §2.
 
----
+- **`APPLICATIONS`**: add a role when it surfaces. Match the posting ID and normalized URL against existing rows and dossiers first. Update pay, location, sponsorship, folder and next action as evidence arrives. Use `lead`, `active`, `applied`, `interview`, `offer`, `rejected`, `passed` or `ghosted` to reflect the actual state.
+- **`NETWORK`**: add or update each person met, contacted or heard from. Set or flip `fu` that turn. `"me|<date>|<what>"` means you owe the move. `"them|<date>|<what>"` means you are waiting. Every recipient in the send ledger needs a row with `fu`. `scripts/outreach_queue.py` derives the queue from the records.
+- **Commitments**: put `@OWED[them|<chase-date>|<what>]` or `@OWED[you|<chase-date>|<what>]` in the application's `next` or the contact's `fu`. Track each interview and offer through its next step. On completion, preserve the closed entry in the format the record owner specifies. Check for promises in newer call notes.
+- **Reconcile**: `python3 scripts/tracker_sync.py` previews changes from the dossiers. Inspect the matches before applying them with `python3 scripts/tracker_sync.py --write`. Use `--fetch` only for a manual request to check live postings. `scripts/comp_parse.py` derives annual US dollar minimums in thousands from recorded pay text. Leave unsupported figures unknown.
+
+**Main chat only.** Helpers write only the paths in their brief. Keep the tracker, shared records, knowledge base, master résumé and scripts under main-chat control unless explicitly delegated. Re-read shared files before writing so another session's changes survive.
 
 ## 10. Auto-commit + push each milestone: YOUR CALL, not a default
 
-**Decide this once, during setup, and record it in `knowledge-base/11-preferences-and-conventions.md`:**
-- Commits: "commit locally as I go" (recommended: a private local time machine, and commits cost
-  nothing) or "don't commit". `/setup` asks with exactly those two choices and records the one you
-  pick, word for word, with the date. The agent then follows the recorded choice.
-- Do you want the agent to **push** automatically, or should it always ask first? This matters a lot
-  more once your repo has a real remote: **if your remote is public**, an agent must never
-  auto-push anything containing personal data (comp figures, real people's contact info,
-  correspondence) without you reviewing the diff. Keep your own copy of this repo private.
+**Decide this once during setup and record it in `knowledge-base/11-preferences-and-conventions.md`.**
 
-Until you've recorded an explicit answer in `knowledge-base/11-preferences-and-conventions.md`, the
-default is **commit locally, never push without asking**: the safe default for a template nobody has
-customized yet.
+- **Commits.** Choose “commit locally as I go” or “don't commit”. A local commit saves a recoverable version on your machine. `/setup` records your choice word for word with the date. Follow that choice.
+- **Pushes.** Decide whether the agent should push automatically or ask first. A push sends commits to a remote repo. Keep your personal copy private. If the remote is public, the agent must never automatically push personal information, including pay figures, contact details and correspondence, without your review of the diff.
 
-**Commit your own files first. Never stash or `--autostash` a shared working tree:** stashing takes
-every uncommitted change in the folder, including another open session's, and a failed re-apply can
-leave the repo stuck mid-rebase. `scripts/commit_guard.py` holds this line: it refuses `--autostash`
-and commands that skip the commit hook, and at commit time it runs the record gates on what you
-staged, saying exactly what to fix. It checks commits only, so your choices above stay yours.
+Until you record an explicit answer, the default is **commit locally, never push without asking**. A skipped setup question leaves that default in force. Check the remote and its visibility before acting on a standing push instruction. Ask if either is unclear. Your global safety gates still win.
 
-**Commit messages and PR text carry no AI attribution:** no AI co-author trailer or tool-attribution
-line, in any commit message or pull request description. The repo's
-`.claude/settings.json` turns Claude Code's own attribution off (`"attribution": {"commit": "",
-"pr": ""}`); do not add such a line by hand either.
+**Commit your own files first.** Make one commit per coherent change with an imperative subject and a short reason. Check the diff and the staged paths. Use `git commit -F <msgfile> -- <paths>` to limit the commit to your own work. Never run `git add -A` blindly. Another session may already have staged files.
 
-**Footgun:** if your shell is zsh and a commit message you're about to run through `git commit -m
-"..."` contains a backtick, it is command substitution and gets silently executed and stripped.
-Write any commit message containing backticks, `$`, or `!` to a file and use `git commit -F <file>`.
+**Never stash or use `--autostash` in a shared working tree.** It can sweep up another session's work and leave the repo stuck when Git tries to restore it. Never use `git reset --hard` or force-push. Keep secrets out of commits. Stop if a staged change contains one.
 
----
+`scripts/commit_guard.py --pre-commit` warns about record problems, new claim findings and failing tests on staged scripts, then lets the commit through. Fix the findings. Its `--pre-tool` check blocks autostash. The Codex command rules in `.codex/rules/` and the adapter in `scripts/codex_hook_adapter.py` also enforce safety restrictions. Never bypass a hook to get a commit through.
+
+**No AI attribution in commits or pull requests.** Leave out tool credits and AI co-author trailers. `.claude/settings.json` sets `"attribution": {"commit": "", "pr": ""}`. Keep that setting.
+
+**For zsh**, a backtick inside a double-quoted commit message can run a command and disappear from the message. Write messages containing backticks, `$` or `!` to a file and use `git commit -F <file>`. Confirm the commit in one line with its short ID and subject.
 
 ## 11. Writing
 
-How anything you send sounds (cover letters, form answers, messages, emails, bios) and how replies
-to you read is owned by `knowledge-base/17-writing.md`, and nothing else in this repo states a voice
-rule. Fill its "your own voice" sections during setup; that is where the agent learns how you
-actually write.
+`knowledge-base/17-writing.md` owns how outbound text and replies to you sound. Your own typed answers and samples give the writer evidence of your voice. `knowledge-base/18-in-your-own-words.md` is optional. It holds your stories and reasons in your own words.
 
-The one test: read it out loud as you, to this one person, and fix whatever does not sound like
-you. For anything sendable, a fresh reviewer agent does the same with only 17-writing.md and your
-samples. `knowledge-base/18-in-your-own-words.md` (optional, ships blank) holds your own stories and
-reasons, which letters and answers are built from. `scripts/voice_check.py` checks only hard facts
-and the phrases you list as never-say; passing it says nothing about the voice. `scripts/slop_check.py`
-flags sentence shapes that read as machine-made; passing it is a floor, not the voice. The truth
-rules (§0.1, §5) stay with their owners.
+Write sendable text once. Use the `writer` brief and the packet for the job. After drafting, change a sentence only to correct a wrong fact or a prohibited phrase. Handle the corrections together in one pass. Skip style judging and repeated polishing.
 
----
+`scripts/voice_check.py` checks hard facts and prohibited phrases on the text that would actually leave. A hit calls for a correction to that sentence. The check cannot tell whether the writing sounds like you. See §13.1 for the honesty review.
 
-## 12. Keep the repo tidy and organized (housekeeping law)
+## 12. Keep the repo tidy and organized
 
-**Every file has a home, and nothing loose accumulates.** Keep it organized as a standing reflex.
+Use `STRUCTURE.md` for names and placement. Keep scratch work outside the repo or in `.claude/tmp/`. Keep secrets, `.env`, local settings, `ops/STATE.md`, crawler cache and large working binaries out of Git. Check the staged set before committing.
 
-- **Put things where the repo map (§6) says they go.** Full map + naming law: `STRUCTURE.md`.
-- **Name sequenced `ops/` files `NNNN-slug.md`**, each subfolder keeping its own running sequence.
-- **No loose temp/scratch/backup files in the tree.** Do temp work in the session scratchpad. If a
-  draft must live in the repo, put it under `.claude/tmp/`: the gitignored path.
-- **Gitignore anything that must never publish or be versioned**: secrets/`.env`, `ops/STATE.md`,
-  `.DS_Store`, large binaries, the crawler's `cache/`. Before any commit, confirm the staged set is
-  only what belongs; never `git add -A` blindly.
-- **When you supersede a doc, delete it or stamp it `OUTDATED: superseded by <X>` in the same
-  change.**
+When a document is superseded, remove it with permission or stamp it `OUTDATED: superseded by <X>` in the same change. Preserve historical records. Update live references together and run `python3 scripts/check_law.py`.
 
----
+## 13. The Application Protocol
 
-## 13. The Application Protocol (every job, no exceptions)
+The full text of §13 and §14 lives in `.claude/rules/application-protocol.md`. Claude Code loads it when working with application, pipeline, résumé or knowledge-base files. Before any such work, make sure the workflow or the agent doing the work has the full rule in context. Codex reads it directly. Run applications through `/wave` and outreach through `/outreach`. The headings below are the index.
 
-**The full text of §13 and §14 lives in `.claude/rules/application-protocol.md`.** Claude Code loads
-it by itself when a chat opens any file under `applications/`, `pipeline/`, `resume/` or
-`knowledge-base/`. **Before any application, résumé, cover-letter, outreach, form-fill or tracker
-work: if its full text is not already in your context, Read that file in full first.** Codex always
-Reads it. The headings below are an index, kept so every `§13.x` / `§14.x` pointer still lands.
+### 13.1 Never ship a résumé or cover letter without the honesty review
 
-### 13.1 Never ship a résumé or cover letter without 5 independent review passes
 ### 13.2 The truth dial: you decide, the agent never does
-### 13.3 The application dossier: one folder per job, built every time
+
+### 13.3 The application dossier: one folder per job, built every time, with its JD map
+
 ### 13.4 Always name the single next best position to apply to
+
 ### 13.5 The pre-send research gate (mechanical, never skipped)
+
 ### 13.6 The outreach doctrine, including the three-part handover
+
 ### 13.7 Batch throughput
+
 ### 13.8 THE WAVE LAW
 
----
+**Without the Workflow tool** (Codex, or a Claude Code session that lacks it), do the same steps by hand: `.claude/commands/wave.md` gives the order, `.claude/workflows/dossier-build.js` and `.claude/workflows/application-review.js` give each step's brief, and `.claude/agents/` gives each role. Without helpers, carry out each role in turn and finish the review's findings before editing anything. In Codex, use `$application-review` for the review.
 
 ## 14. Filling application forms in a real browser
 
-Full text in `.claude/rules/application-protocol.md`, as above. In short: the agent fills and
-DOM-verifies every form; you review and click Submit.
+See `.claude/rules/application-protocol.md` for the full procedure. **The agent fills the form, attaches the files and verifies what the browser actually holds. You review and click Submit.**
 
-### 14.0 🔴 THE DELIVERABLE IS THE FILLED FORM
+### 14.0 THE DELIVERABLE IS THE FILLED FORM
 
----
+Stage 7 of `/wave` has the steps and commands. If the session has no browser tool, give the user the switch-on steps from `python3 scripts/doctor.py --fill` and resume the fill after the restart.
 
-**In one line:** research-first, deep, self-critical, honest; but do the work yourself: find the
-jobs, build the materials, fill the forms, grounded in a knowledge base that must always be accurate
-about *you*; write per `knowledge-base/17-writing.md`; run every application through the five-pass
-protocol and the truth dial; record everything the same turn; keep the tracker live; and keep the
-repo tidy.
+Find the work, ground it in the record, use the honesty review and truth dial, fill the forms, and keep the tracker current in the same turn.

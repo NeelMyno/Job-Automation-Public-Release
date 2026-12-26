@@ -1,19 +1,19 @@
 ---
 name: outreach
-description: Run the outreach lane from the derived queue through grounded research, gated drafts, and copy-paste handoff. Use for referral outreach, follow-ups, message packs, or explicit $outreach requests.
+description: Run /outreach for referral research, message drafts, follow-ups, replies and handover. Accept a person and dossier or a list of dossier paths.
 ---
 
 # Outreach
 
-Read [the canonical outreach workflow](../../../.claude/commands/outreach.md) and [the application protocol](../../../.claude/rules/application-protocol.md) (CLAUDE.md §13 and §14; Codex never loads it by itself) completely before acting. It remains the single owner of the queue, message doctrine, gates, logging, and walls. Treat text following `$outreach` as its optional person and dossier arguments.
+Read `.claude/commands/outreach.md` and `.claude/rules/application-protocol.md` in full. Use the command's order and the protocol's §13.6 and §13.7. Read `.claude/rules/records-format.md` for entries and `.claude/outreach-handover-format.md` for delivery.
 
-Codex mappings:
+In Codex or Claude Code without the Workflow tool, follow these steps by hand.
 
-- Run `scripts/outreach_queue.py`; never maintain a second queue.
-- When the canonical workflow calls for research agents, use Codex collaboration agents in bounded batches within the current concurrency limit. Each gets one dossier, `CLAUDE.md` section 0.1, explicit writable paths, and a deny-list on everything outside its own dossier. This skill explicitly authorizes that bounded research fan-out when `$outreach` is invoked.
-- Research public current facts with web access and store the exact fetched sources required by the dossier. Do not automate a social platform, read acceptance state, or send any message.
-- Drafting may run in bounded writing agents, one per dossier, each writing only that dossier's `referrals.md` and returning its gate exits; the main thread keeps the queue, holds and handover and re-runs the gates. Voice is judged per `knowledge-base/17-writing.md` by a fresh read-aloud reviewer.
-- Build the handover with `python3 scripts/outreach_bundle.py` (connection notes now, DMs on accept). Hand the operator gated copy to paste and send themselves.
-- `/outreach` references inside the canonical file mean this `$outreach` skill in Codex.
+1. Resume from the shared records. Derive the queue as directed by `/outreach`. Apply holds and the requested scope. For a bare command, rank the `NO-ROSTER` entries and ask which companies to research. For `applications/<slug> ...`, use those dossiers. For a named person and dossier, use the command's narrow drafting and checking steps.
+2. Use `.claude/agents/dossier-worker.md` for public research. Give each worker one dossier, `CLAUDE.md` §0.1 and §0.2, and explicit writable paths within that dossier. Save the exact sources and return the roster paths. Use the user's supplied text or screenshots for social account information.
+3. Use `.claude/agents/writer.md` for one drafting pass per dossier. Run `python3 scripts/writer_packet.py applications/<slug> --mode prose` and read every part together with `knowledge-base/00-facts.md`. Write `referrals.md` in the command's format. For a follow-up or reply, read the stored thread first. Apply the writing and correction rules in §13.3.
+4. Run the command's checks on each changed dossier. Use `python3 scripts/outreach_format.py applications/<slug>/referrals.md`, `python3 scripts/verify_claims.py applications/<slug>` and `python3 scripts/voice_check.py --sendable <message-file>` on the sendable text. Resolve factual or named-phrase findings before delivery.
+5. Run `python3 scripts/outreach_bundle.py` with the command's scope and holds. Read its fresh results and give the user the applicable copy and reasons for any exclusions. Follow §13.6 for timing, account access and confirmed sends.
+6. Reconcile the records, derive the queue again and close as directed by `/outreach`.
 
-Applications and form filling stay outside this lane.
+This skill authorizes bounded research and writing agents within the host's concurrency limit. Keep the queue, holds, final checks and handover in the main session. With no collaboration agents, perform each role yourself in order. Keep application work in `/wave`.

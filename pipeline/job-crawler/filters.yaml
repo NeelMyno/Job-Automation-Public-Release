@@ -3,6 +3,7 @@
 # REAL POSTINGS TO KEEP. It never writes, invents, or embellishes anything about a job.
 
 # Keep only postings published/updated within this window.
+# Set lookback_hours: 2160 for a 90-day window (also pulls matching monthly HN threads).
 lookback_hours: 72
 
 # TITLE gate: keep only if the job title contains one of these (case-insensitive substring;
@@ -16,6 +17,20 @@ lookback_hours: 72
 #     - registered nurse
 #     - mechanical engineer
 include_titles: []
+
+# Optional regex title patterns (case-insensitive) for exact shapes plain substrings miss.
+# Example:
+#   include_title_regex:
+#     - "^Staff Nurse\\b"
+include_title_regex: []
+
+# Optional disambiguation for broad titles shared across unrelated fields. A posting whose
+# matched title is in `generic_titles` is dropped when its title contains any whole word from
+# `generic_title_blockers`. Both ship empty. Example:
+#   generic_titles: ["architect"]
+#   generic_title_blockers: ["landscape"]
+generic_titles: []
+generic_title_blockers: []
 
 # SIGNAL boosters (optional): presence in the title/description bumps a match's score;
 # not required for a match, purely a ranking aid. Matches are ranked by this score, then by

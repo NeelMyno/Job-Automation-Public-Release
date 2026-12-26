@@ -39,6 +39,9 @@ TWO OPTIONAL MAPPINGS IN THE SAME BLOCK (both yours, both off until you write th
     Phrases are separated by `;` and matched case-insensitively against the question text only. When
     one matches a work-authorization question, its answer is required there as printed (no polarity
     flip), and the plain class answer still governs every other wording.
+    In double quotes, a phrase stands for one whole question and nothing longer, and an option for the
+    question quoted beside it. This is the form to use for a question met on one form:
+        wording: "What is your work status?"; "Authorized, will need sponsorship later" => YES | reason
 
 CITIZENSHIP QUESTIONS ("Are you a U.S. citizen?")
   Your block has no citizenship line, so the gate works it out in this order:
@@ -77,7 +80,7 @@ WHEN THE GATE IS NOT SURE WHAT IT READ
   ("Are you over 18?") is UNVERIFIED, not on the silence list: the person who wrote it filed it as a
   work-authorization answer, and only a person can say whether it belongs there.
 
-  A FORM-INVENTORY LINE (the "## Form questions" list) that gives only the options, "(required; options:
+  A FORM-INVENTORY LINE (the "## Form fields" list) that gives only the options, "(required; options:
   Yes, No)", "[Yes/No]", "(Yes / No)" or "options: Yes, No", records no answer yet. It is skipped, so it
   never makes a file CLEAN on its own (with nothing else read the file stays exit 3). A real answer after
   the list on the same line ("(options: Yes, No) -> No") is still read.
@@ -439,6 +442,7 @@ def load_expected() -> dict | None:
                 also[key_map[key]] = {m_also.group(1).upper()}
         elif key == "restricted-authorization":
             restricted = val == "YES"
+            rationale["restricted-authorization"] = reason or "(no reason recorded, add one in the KB file)"
     if len(expected) < 3 or restricted is None:
         return None
     return {"expected": expected, "rationale": rationale, "restricted": restricted,
@@ -756,16 +760,40 @@ def _question_body(q: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"^(?:an?|the)\s+", "", s, flags=re.I)).lower().rstrip(".")
 
 
+_GOES_ON = re.compile(r"\b(?:sponsor\w*|visas?|without|unless|except|only|now|future|later|ever|restrict\w*|any\s+employer|expir\w*|until|through)\b", re.I)
+
+
+def _exact_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def _exact_phrases(phrases: list[str]) -> set[str]:
+    """The phrases of one wording line written in double quotes: each stands for the whole question or option only."""
+    return {_exact_key(p) for p in phrases if len(p) > 2 and p[0] == p[-1] == '"'} - {""}
+
+
+def _exact_wording(question: str, cfg: dict) -> tuple[str, str] | None:
+    """The quoted wording line whose question is this one, word for word. A question the gate already reads by its
+    class keeps its class answer: there the line only says what the option you picked means."""
+    key, c = _exact_key(question), classify(question)
+    if c is not None and c[0] in (Q_AUTH, Q_BEGIN, Q_FUTURE):
+        return None
+    hits = [(a, w) for phrases, a, w in (cfg or {}).get("wording", []) if key in _exact_phrases(phrases)]
+    return hits[0] if len({a for a, _w in hits}) == 1 else None
+
+
 def _wording_read(question: str, cfg: dict) -> tuple[list[tuple[str, str]], bool]:
     """(your wording lines this question prints, doubted?). A phrase matches from the start of a word
     and only as written: "u.s. citizen" inside "non-U.S. citizen" or "not a U.S. citizen" is the
     opposite claim, and inside "the spouse of a U.S. citizen" it is about someone else. `doubted`
     means a mapping would otherwise apply here, so the line is UNVERIFIED rather than mapped."""
-    q = _question_text(question)
+    q = _question_text(question).replace("=>", "  ").replace(";", " ").replace("|", " ")  # marks a wording line cannot hold
     found = []  # (index of the wording line, span, negated?)
     for idx, (phrases, _ans, _why) in enumerate(cfg.get("wording", [])):
         for ph in phrases:
-            pat = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in ph.split())
+            if _exact_phrases([ph]):
+                continue  # read by _exact_wording
+            pat = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(w) for w in ph.rstrip(".? ").split())
             found += [(idx, m.span(), _negated_at(q, m.start())) for m in re.finditer(pat, q, re.I)]
     if not found:
         return [], False
@@ -773,9 +801,15 @@ def _wording_read(question: str, cfg: dict) -> tuple[list[tuple[str, str]], bool
     # the whole question. "other than a U.S. citizen" and "Will you become a U.S. citizen" print your
     # phrase and ask something else.
     c = classify(question)
-    body = _question_body(q)
-    whole = any(re.sub(r"\s+", " ", ph).rstrip(".") == body for ph, _a, _w in
+    body = _question_body(q).rstrip("? ")
+    whole = any(body in (re.sub(r"\s+", " ", ph).rstrip(".? "), _question_body(ph).rstrip("? ")) for ph, _a, _w in
                 ((p, a, w) for ps, a, w in cfg.get("wording", []) for p in ps))
+    if not whole and c is not None and c[0] in (Q_AUTH, Q_BEGIN, Q_FUTURE):
+        # A short sponsorship phrase says nothing about a longer question the gate reads by its class:
+        # "visa sponsorship" => YES is not the answer to "Do you require visa sponsorship to begin employment?".
+        found = [f for f in found if not SPONSOR.search(q[f[1][0]:f[1][1]])]
+        if not found:
+            return [], False
     if not whole and c is not None and c[0] == Q_UNSURE:
         return [(cfg["wording"][i][1], cfg["wording"][i][2]) for i in sorted({f[0] for f in found})], True
     accepted = [f for f in found if not f[2]]
@@ -788,6 +822,13 @@ def _wording_read(question: str, cfg: dict) -> tuple[list[tuple[str, str]], bool
         if _reading_doubtful(q[start:end]) or _citizen_doubt(q[start:end]):
             masked[start:end] = " " * (end - start)
     rest = "".join(masked)
+    # A phrase that is itself about the right to work or sponsorship says nothing about a question that goes on:
+    # "I am authorized to work in the US" => YES does not answer "... without sponsorship now or in the future".
+    if not whole and any(_on_topic(q[a:b]) for _i, (a, b), _n in accepted):
+        left = list(q)
+        for _i, (a, b), _n in accepted:
+            left[a:b] = " " * (b - a)
+        doubted = doubted or bool(_GOES_ON.search("".join(left)))
     doubted = doubted or (bool(accepted) and (_reading_doubtful(rest) or _citizen_doubt(rest)))
     lines = cfg["wording"]
     return [(lines[i][1], lines[i][2]) for i in sorted({f[0] for f in accepted})], doubted
@@ -828,6 +869,9 @@ def _status_answer(question: str, cfg: dict) -> tuple[str, str] | None:
 
 def wording_override(question: str, cfg: dict) -> tuple[str, str] | None:
     """(answer, reason) when your `wording` mapping names a phrase this question prints, else None."""
+    exact = _exact_wording(question, cfg)
+    if exact:
+        return exact
     status = _status_answer(question, cfg)
     if status is STATUS_DOUBT:
         return None
@@ -845,6 +889,8 @@ def wording_override(question: str, cfg: dict) -> tuple[str, str] | None:
 
 def wording_doubted(question: str, cfg: dict) -> bool:
     """A wording phrase appears here, but negated, about someone else, or with your lines in conflict."""
+    if _exact_wording(question, cfg):
+        return False
     if _status_answer(question, cfg) is STATUS_DOUBT:
         return True
     hits, doubted = _wording_read(question, cfg)
@@ -1069,14 +1115,14 @@ def unanswered_lines(text: str) -> list[tuple[int, str]]:
 
 
 def noq_contradiction(text: str) -> list[tuple[int, str]]:
-    """The answers record "No work-authorization question on this form." while the form-questions list shows one."""
+    """The answers record "No work-authorization question on this form." while the form-fields list shows one."""
     if not _records_no_question(text):
         return []
     lines = re.sub(r"(?s)<!--.*?-->", lambda m: re.sub(r"[^\n]", " ", m.group(0)), _plain_chars(text)).splitlines()
     out, inside = [], False
     for i, ln in enumerate(lines):
         if re.match(r"^\s*##\s", ln):
-            inside = bool(re.match(r"^\s*##\s+form\s+questions\b", ln, re.I))
+            inside = bool(re.match(r"^\s*##\s+form\s+(?:fields|questions)\b", ln, re.I))
             continue
         body = _LIST_MARK.sub("", ln).strip()
         if inside and body and not re.fullmatch(r"\[[^\]]*\]", body) and _on_topic(body):
@@ -1140,19 +1186,25 @@ def _pick(options: list[tuple[bool, str]]) -> str | None:
     return None
 
 
-def _wording_value(value: str, cfg: dict | None) -> str | None:
+def _wording_value(value: str, cfg: dict | None, question: str = "") -> str | None:
     """The answer of the `wording:` phrase this value exactly equals, or None. A status phrase mapped
-    to No cannot be a value: "U.S. citizen" written by someone whose line says No claims the opposite."""
-    norm = re.sub(r"\s+", " ", value).lower()
+    to No cannot be a value: "U.S. citizen" written by someone whose line says No claims the opposite.
+    An option on a quoted line counts only under the question quoted beside it."""
+    norm = re.sub(r"\s+", " ", re.sub(r"[;|]|=>", " ", value)).strip(" .?:").lower()
     answers = {a for phrases, a, _w in (cfg or {}).get("wording", []) for p in phrases
-               if re.sub(r"\s+", " ", _clean(p)).lower() == norm}
-    if len(answers) != 1:
+               if not _exact_phrases([p]) and re.sub(r"\s+", " ", _clean(p)).strip(" .?:").lower() == norm}
+    asked, picked = _exact_key(question), _exact_key(value)
+    paired = {a for phrases, a, _w in (cfg or {}).get("wording", []) for keys in [_exact_phrases(phrases)]
+              if asked and picked and asked != picked and {asked, picked} <= keys}
+    if len(paired or answers) != 1:
         return None
+    if paired:
+        return next(iter(paired))
     answer = next(iter(answers))
     return None if answer == "NO" and CITIZENSHIP.search(value) else answer
 
 
-def _read_value(value: str, cfg: dict | None) -> tuple[str, str | None]:
+def _read_value(value: str, cfg: dict | None, question: str = "") -> tuple[str, str | None]:
     """The one place a value becomes an answer: (answer | wording | placeholder | unread, YES or NO)."""
     v = _clean(value)
     if _PLACEHOLDER.fullmatch(v):
@@ -1166,7 +1218,7 @@ def _read_value(value: str, cfg: dict | None) -> tuple[str, str | None]:
         return ("answer", got) if got else ("unread", None)
     if _YES_NO.fullmatch(v):
         return "answer", v.upper()
-    got = _wording_value(v, cfg)
+    got = _wording_value(v, cfg, question)
     if got:
         return "wording", got
     if _free_text_value(v, cfg):
@@ -1237,7 +1289,7 @@ def _table_pairs(body: str, lines: list[str], i: int) -> tuple[list[tuple[str, s
     return pairs, " | ".join(cells[:first])
 
 
-def _read_after(lines: list[str], i: int, cfg: dict | None) -> tuple[str, str | None, str, int]:
+def _read_after(lines: list[str], i: int, cfg: dict | None, question: str = "") -> tuple[str, str | None, str, int]:
     """What the first line of content after line i holds, blank lines and quote marks skipped:
     (answer | wording | placeholder | none | text, YES or NO, its text, its index). Lines listing
     options one per line are read as a list: the first of them is never taken as the answer."""
@@ -1265,11 +1317,11 @@ def _read_after(lines: list[str], i: int, cfg: dict | None) -> tuple[str, str | 
     q, value, _arrow = _split(body)
     if _clean(value) and classify(q) is not None:
         return "none", None, "", j  # the next line is a question and value of its own
-    state, got = _read_value(body, cfg)
+    state, got = _read_value(body, cfg, question)
     return ("text" if state == "unread" else state), got, body, j
 
 
-# The template's form-questions list line: "- <question as printed> (required; options: A, B, C)". It lists the
+# The template's form-fields list line: "- <question as printed> (required; options: A, B, C)". It lists the
 # choices the form offered, never the one picked.
 _OPTIONS_INVENTORY = re.compile(r"\(\s*(?:(?:required|optional|mandatory)\s*[;,]\s*)?(?:options?|choices?|dropdown|select"
                                 r"|radio|checkbox(?:es)?)\s*:[^()\n]*\)\s*\.?", re.I)
@@ -1283,7 +1335,7 @@ def _read_pair(lines: list[str], i: int, q: str, value: str, arrow: bool, may_lo
     work-authorization heading or label, where every recorded question is read or UNVERIFIED."""
     value = _strip_note(value)
     if _OPTIONS_INVENTORY.fullmatch(str(value or "").strip()):
-        return None  # "(required; options: U.S. Citizen, Permanent Resident, Other)": the form-questions list, no answer
+        return None  # "(required; options: U.S. Citizen, Permanent Resident, Other)": the form-fields list, no answer
     text = f"{q} {value}"
     # These guards may silence a line only when no Yes or No is on it (or right below a bare question).
     # With one present they step aside: the question is read as usual, and whatever is not read here is
@@ -1301,7 +1353,7 @@ def _read_pair(lines: list[str], i: int, q: str, value: str, arrow: bool, may_lo
     if c is None and cfg and CITIZENSHIP.search(q) and wording_override(q, cfg):
         c = (Q_CITIZEN, False)
     if c is None and arrow and has_value and not _on_topic(q) \
-            and (_on_topic(value) or _wording_value(_clean(value), cfg) or _free_text_value(value, cfg)):
+            and (_on_topic(value) or _wording_value(_clean(value), cfg, q) or _free_text_value(value, cfg)):
         c = (Q_UNSURE, False)
     # Under a work-authorization heading or label, a recorded `"<question>" → <value>` line is one of
     # those answers by where it was written. A question the gate has no rule for ("Are you over 18?")
@@ -1324,7 +1376,7 @@ def _read_pair(lines: list[str], i: int, q: str, value: str, arrow: bool, may_lo
             else (q, kind, inverted, got, False)
 
     if has_value:
-        state, got = _read_value(value, cfg)
+        state, got = _read_value(value, cfg, q)
         if state == "placeholder":
             return None
         if state != "unread":
@@ -1340,7 +1392,7 @@ def _read_pair(lines: list[str], i: int, q: str, value: str, arrow: bool, may_lo
     nxt = next((x for x in lines[i + 1:] if x.strip()), "")
     if _NO_Q_RECORD.fullmatch(_LIST_MARK.sub("", re.sub(r"[*_`]", "", _QUOTE_MARK.sub("", nxt))).strip(" \t\"'“”.!")):
         return None  # a label over "No work-authorization question on this form.": the record, not an answer
-    state, got, body, at = _read_after(lines, i, cfg)
+    state, got, body, at = _read_after(lines, i, cfg, q)
     if state in ("answer", "wording", "freetext"):
         return done(state, got)
     if state != "text" or not asked:
@@ -1514,6 +1566,9 @@ def scan_text(rel: str, text: str, cfg: dict) -> list[Finding]:
         else:
             accepted = accepted_answers(kind, inverted, cfg)
             want, why = expected_answer(kind, inverted, cfg), cfg["rationale"].get(kind, "")
+            if kind == Q_AUTH and inverted:
+                why = (f"your restricted-authorization answer is {'YES' if cfg['restricted'] else 'NO'}: "
+                       + cfg["rationale"].get("restricted-authorization", "").strip()).rstrip(": ")
         if got not in accepted:
             out.append(Finding(rel, i + 1, kind, got, line, want, why,
                                _decision_on(lines, i, submitted)))
@@ -1855,6 +1910,9 @@ _EXPLICIT_WORDING = {**_NEGATED_WORDING, "wording": _NEGATED_WORDING["wording"] 
     (["spouse of a u.s. citizen"], "NO", "example: the form's own words."),
 ]}
 _SHORT_WORDING = {**_TEST_CFG_MAP, "also": {}, "wording": [(["us citizen"], "YES", "example.")]}
+_PHRASE_WORDING = {**_TEST_CFG_MAP, "also": {}, "wording": [(["visa sponsorship"], "YES", "example.")]}
+_QUOTED_WORDING = {**_TEST_CFG_MAP, "also": {}, "wording": [(['"visa sponsorship"'], "YES", "example."),
+                                                            (['"are you a u.s. citizen"'], "YES", "example.")]}
 WORDING_DOUBT_CASES: list[tuple[str, dict, str, str, str]] = [
     # (label, config, question, verdict on Yes, verdict on No)
     ("non-U.S. citizen, a mapped phrase inside it", _NEGATED_WORDING, "Are you a non-U.S. citizen?", "?", "?"),
@@ -1876,6 +1934,12 @@ WORDING_DOUBT_CASES: list[tuple[str, dict, str, str, str]] = [
     ("a line naming the negation itself settles it", _EXPLICIT_WORDING, "Are you a non-U.S. citizen?", "OK", "WRONG"),
     ("a line naming the third party itself settles it", _EXPLICIT_WORDING,
      "Are you the spouse of a U.S. citizen?", "WRONG", "OK"),
+    ("a short sponsorship phrase does not answer a longer question", _PHRASE_WORDING,
+     "Do you require visa sponsorship to begin employment?", "WRONG", "OK"),
+    ("a quoted question stands for itself", _QUOTED_WORDING, "Visa sponsorship:", "OK", "WRONG"),
+    ("a quoted question never stands inside a longer one", _QUOTED_WORDING,
+     "Do you require visa sponsorship to begin employment?", "WRONG", "OK"),
+    ("a quoted citizenship question settles that question", _QUOTED_WORDING, "Are you a U.S. citizen?", "OK", "WRONG"),
     ("a phrase never matches inside a word, and the rest is no known shape", _SHORT_WORDING,
      "Are you a famous citizen?", "?", "?"),
 ]
@@ -2597,7 +2661,7 @@ def selftest() -> int:
                 "unreadable": '## Exact form answers (as filled, 2026-01-01)\n\n- "Will you now or '
                               'in the future require sponsorship?" → I selected the second option\n',
                 "unreadable_slot": '- "Do you require sponsorship to begin employment?" → see notes\n',
-                "listing": '## Form questions\n\n- "Will you now or in the future require '
+                "listing": '## Form fields\n\n- "Will you now or in the future require '
                            'sponsorship?" (dropdown: Yes / No)\n',
                 "right": '## Exact form answers (as filled, 2026-01-01)\n\n- "Will you now or in the '
                          'future require sponsorship?" → No\n',
@@ -2821,15 +2885,15 @@ def selftest() -> int:
                         print(f"  \u2717 TEMPLATE  [{who}] {line.strip()}: got {got}, want {want}")
             # Round 9. A form-inventory line listing the options is the question not answered yet: it never
             # reads as UNVERIFIED and never makes a file CLEAN by itself. Each row: (body, verdict per person).
-            inventory = "## Form questions\n\n- Are you legally authorized to work in the US? (required; options: Yes, No)\n" \
-                        "- Do you require sponsorship to begin employment? [Yes/No]\n" \
+            inventory = "## Form fields (captured 2026-01-02)\n\n1. Are you legally authorized to work in the US? (required; options: Yes, No)\n" \
+                        "2. Do you require sponsorship to begin employment? [Yes/No]\n" \
                         "- Will you now or in the future require sponsorship? options: Yes, No\n"
             work_status = _ask("Will you now or in the future require employer support for your work status?", "Yes")
             r9_rows = [
-                ("inventory lines only: nothing read", template.replace("## Form questions", inventory, 1),
+                ("inventory lines only: nothing read", template.replace("## Form fields (captured <YYYY-MM-DD>)\n", inventory, 1),
                  "NONE", "NONE"),
                 ("inventory lines beside right answers: the answers decide",
-                 filled_in.replace("## Form questions", inventory, 1), "OK", "OK"),
+                 filled_in.replace("## Form fields (captured <YYYY-MM-DD>)\n", inventory, 1), "OK", "OK"),
                 ("the work-status line beside a right answer is read, not silent",
                  template.replace(_TEMPLATE_LABEL, _TEMPLATE_LABEL + "\n" + _RIGHT_LINES + "\n" + work_status),
                  "OK", "WRONG"),
@@ -2909,7 +2973,7 @@ def selftest() -> int:
                 passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
                 print(f"  {'✓' if ok else '✗'} ROUND11   {label}: {got[1]}" + ("" if ok else f" (got {got}, want WRONG twice)"))
             KB_ANSWERS.write_text(_UNCONFIGURED_KB, encoding="utf-8")
-            (tdp / "application.md").write_text(template.replace("## Form questions", inventory, 1), encoding="utf-8")
+            (tdp / "application.md").write_text(template.replace("## Form fields (captured <YYYY-MM-DD>)\n", inventory, 1), encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
                 rc_inv_blank = main([str(tdp / "application.md")])
             ok = rc_inv_blank == EXIT_NOT_CHECKED
@@ -2974,19 +3038,23 @@ def selftest() -> int:
     ok = not list(_walk(short, None)) and _records_no_question(short)
     passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
     print(f"  {'✓' if ok else '✗'} NOQ       a shortened label over the no-question line reads as no answer")
-    # Round 22: an unanswered line is named; a no-question record that contradicts the form-questions list is flagged
+    # Round 22: an unanswered line is named; a no-question record that contradicts the form-fields list is flagged
     tbd = ('## Exact form answers (as filled, 2026-01-02)\n\n- 🔴 Work-authorization field(s), worded EXACTLY as the form '
            'printed them:\n  - "Will you now or in the future require sponsorship?" → TBD\n')
     ok = len(unanswered_lines(tbd)) == 1
     passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
     print(f"  {'✓' if ok else '✗'} UNANSWERED a '→ TBD' line in the section is named")
-    contra = ("## Form questions\n\n- Will you now or in the future require sponsorship? (required; options: Yes, No)\n\n"
+    contra = ("## Form fields (captured 2026-01-02)\n\n1. Will you now or in the future require sponsorship? (required; options: Yes, No)\n\n"
               "## Exact form answers (as filled, 2026-01-02)\n\n- No work-authorization question on this form.\n")
-    plain = "## Form questions\n\n- Desired start date\n\n## Exact form answers (as filled, 2026-01-02)\n\n- No work-authorization question on this form.\n"
+    plain = "## Form fields\n\n- Desired start date\n\n## Exact form answers (as filled, 2026-01-02)\n\n- No work-authorization question on this form.\n"
     ok = len(noq_contradiction(contra)) == 1 and not noq_contradiction(plain)
     passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
     print(f"  {'✓' if ok else '✗'} CONTRADICT a no-question record beside a listed sponsorship question is flagged")
-    # Round 22: a form-questions list line with any options is no answer
+    older = contra.replace("## Form fields (captured 2026-01-02)", "## Form questions")
+    ok = len(noq_contradiction(older)) == 1
+    passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
+    print(f"  {'✓' if ok else '✗'} CONTRADICT the older '## Form questions' heading is read the same way")
+    # Round 22: a form-fields list line with any options is no answer
     for text in ("- What is your work authorization status? (required; options: U.S. Citizen, Permanent Resident, Other)",
                  "- Do you require visa sponsorship? (required; options: No, Yes - now, Yes - in the future)"):
         ok = not list(_walk(text, None))
@@ -3210,9 +3278,9 @@ def main(argv: list[str]) -> int:
         print(f"{len(unclassified)} UNVERIFIED QUESTION(S): an answer is recorded on a line about work authorization,")
         print("sponsorship or citizenship that the gate cannot read with confidence (negated, about someone else,")
         print("or a phrasing it has no rule for). Never pick the answer yourself: ask the user for the honest answer")
-        print("to the question exactly as the form printed it. Then add the whole question, after \"Are you\" or")
-        print("\"Do you\", with the user's own answer, to the ```work-authorization``` block:")
-        print("  wording: <the words the form printed> => [YES/NO] | [one-line reason]")
+        print("to the question exactly as the form printed it. Then add the whole question, in double quotes,")
+        print("with the user's own answer, to the ```work-authorization``` block:")
+        print('  wording: "<the whole question the form printed>" => [YES/NO] | [one-line reason]')
         print("A question that is not about the right to work (\"Are you over 18?\") but sits under a")
         print("work-authorization heading or label is listed here too: move it out of that section.\n")
         for rel, n, ln in unclassified:
@@ -3220,7 +3288,7 @@ def main(argv: list[str]) -> int:
             print(f"  [UNVERIFIED] {rel}:{n}\n      line:     {snippet[:157] + '...' if len(snippet) > 160 else snippet}\n")
     if contradictions:
         print(f"{len(contradictions)} UNVERIFIED RECORD(S): the answers say the form asked no work-authorization question,")
-        print("but its form-questions list shows one. Record that question's answer, or correct the list:\n")
+        print("but its form-fields list shows one. Record that question's answer, or correct the list:\n")
         for rel, n, ln in contradictions:
             print(f"  [UNVERIFIED] {rel}:{n}\n      line:     {ln.strip()[:157]}\n")
     if gaps:

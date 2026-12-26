@@ -208,9 +208,15 @@ ALLOW = re.compile(r"<!--\s*canon:allow\s+([a-z0-9-]+(?:\s*,\s*[a-z0-9-]+)*)\s*(
 # ...UNLESS the line is labelled as copy meant to be used. A line that says "Résumé-ready:" is a
 # line an agent will paste, no matter what the paragraph above it warns. This override is the
 # specific thing that catches a retired claim hiding on an assertion-labelled line.
+_PROHIBITION_LINE = re.compile(
+    r"^[\s>|#*_\-+\d.]*(?:\*\*|__)?\s*(?:don'?t|do\s+not|never|avoid)\s+(?:say|use|claim|write)\b"
+    r"|^[\s>|#*_\-+\d.]*(?:\*\*|__)?\s*(?:don'?t\s+say|never\s+say|not|never|avoid|banned)\s*(?:\*\*|__)?\s*[.:]",
+    re.I,
+)
+
 ASSERTION = re.compile(
     r"(?:r[ée]sum[ée][- ]ready|resume[- ]ready|ready to use|use this line|copy this|"
-    r"the line to (?:use|print)|say\s*:)",
+    r"the line to (?:use|print)|(?<!never )(?<!not )(?<!n't )say\s*:)",
     re.I,
 )
 
@@ -355,16 +361,44 @@ SCAN_GLOBS = [
     ".claude/commands/*.md",
     ".claude/rules/*.md",          # path-scoped law files (the application protocol lives here)
     ".claude/workflows/*.js",
+    # Project reservoir text files (nested repos and non-NN loose files stay excluded via _projects_ok).
+    "projects/*.md",
+    "projects/_shared/*.md",
+    "projects/*/[0-9][0-9]-*.md",
+]
+
+# Unsent dossiers' outbound files, read for `unsent_only` registry entries only.
+DOSSIER_GLOBS = [
+    "applications/*/cover-letter/cover-letter.html",
+    "applications/*/cover-letter/cover-note.md",
+    "applications/*/resume/resume.html",
+    "applications/*/application.md",
 ]
 
 # Never scanned. See the module docstring for why each is here.
-EXCLUDE_PARTS = ("/ops/", "/applications/", "/source-material/", "/projects/", "/archive/", "/.git/")
+EXCLUDE_PARTS = ("/ops/", "/applications/", "/source-material/", "/archive/", "/.git/")
 
 # Employer-authored text that happens to live inside a scanned folder, e.g. a saved JD or a
 # tracker file that quotes a company's own listing verbatim. A rule about how YOU describe your
 # own work must never fire on how a company describes theirs. Starts empty; add a file here the
 # moment you find one that needs the exclusion.
-EXCLUDE_FILES: tuple[str, ...] = ()
+_PROJ_NUMBERED = re.compile(r"^\d\d-[^/]*\.md$")
+
+
+def _projects_ok(parts: list[str]) -> bool:
+    """`parts` = path components after `projects/`."""
+    if len(parts) == 1:
+        return parts[0].endswith(".md")
+    if len(parts) == 2 and parts[0] == "_shared":
+        return parts[1].endswith(".md")
+    if len(parts) == 2:
+        return bool(_PROJ_NUMBERED.match(parts[1]))
+    return False
+
+
+EXCLUDE_FILES: tuple[str, ...] = (
+    "projects/CLAIMS-MANIFEST.md",
+)
 
 
 @dataclass
@@ -388,19 +422,85 @@ class Finding:
         )
 
 
-def _excluded(p: Path) -> bool:
-    try:  # repo-relative, so a clone living under a folder named projects/ or archive/ is still swept
-        where = str(Path(p).resolve().relative_to(REPO.resolve()))
+_DOSSIER_SURFACE = re.compile(
+    r"(?:^|/)(?:cover-letter/[^/]+\.(?:html|md)|resume/[^/]+\.(?:html|md|pdf)|application\.md)$"
+)
+_SENT_OR_DEAD = ("applied", "interview", "offer", "rejected", "ghosted", "passed", "withdrawn")
+_TRACKER_STATUS: dict | None = None
+
+
+def _rel_parts(p: Path) -> tuple[str, ...]:
+    try:
+        return Path(p).resolve().relative_to(REPO.resolve()).parts
     except ValueError:
-        where = str(p)
-    s = "/" + where.replace("\\", "/").lstrip("/")
+        return Path(p).parts
+
+
+def _dossier_of(rel: str) -> str | None:
+    """The dossier folder name of `applications/<d>/...` or `<d>/...`, else None."""
+    parts = rel.replace("\\", "/").lstrip("/").split("/")
+    if len(parts) >= 3 and parts[0] == "applications":
+        return parts[1]
+    if len(parts) >= 2 and not parts[0].startswith(".") and (REPO / "applications" / parts[0]).is_dir():
+        return parts[0]
+    return None
+
+
+def _dossier_path(p: Path) -> str | None:
+    """`applications/<d>/<surface>` for a dossier cover, resume or application.md (never sources/)."""
+    parts = _rel_parts(p)
+    rel = "/".join(parts)
+    if rel.startswith("applications/") and "/sources/" not in rel and _DOSSIER_SURFACE.search(rel) \
+            and _dossier_of(rel):
+        return rel
+    return None
+
+
+def _tracker_status(folder: str) -> str | None:
+    global _TRACKER_STATUS
+    if _TRACKER_STATUS is None:
+        _TRACKER_STATUS = {}
+        try:
+            t = (REPO / "pipeline" / "tracker.html").read_text(encoding="utf-8")
+        except Exception:
+            t = ""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import records
+        for row in records.load_tracker(t, use_node=False).apps if t else []:
+            f = records.folder_of(row)
+            if f and row.get("status"):
+                _TRACKER_STATUS[f.split("/", 1)[1]] = records.s(row["status"])
+    return _TRACKER_STATUS.get(folder)
+
+
+def _unsent(folder: str | None) -> bool:
+    if not folder:
+        return False
+    app = REPO / "applications" / folder / "application.md"
+    try:
+        if re.search(r"(?m)^## SUBMITTED", app.read_text(encoding="utf-8", errors="replace")):
+            return False
+    except OSError:
+        pass
+    return _tracker_status(folder) not in _SENT_OR_DEAD
+
+
+def _excluded(p: Path) -> bool:
+    if _dossier_path(p):
+        return False  # read for `unsent_only` entries only
+    parts = _rel_parts(p)
+    s = "/" + "/".join(parts).lstrip("/")
     if any(part in s for part in EXCLUDE_PARTS):
+        return True
+    if parts and parts[0] == "projects" and not _projects_ok(list(parts[1:])):
         return True
     return any(s.endswith("/" + f) for f in EXCLUDE_FILES)
 
 
-def scan_text(rel: str, text: str) -> list[Finding]:
+def scan_text(rel: str, text: str, only_unsent: bool = False) -> list[Finding]:
     """Classify every retired-string hit in one file as NEGATED (fine) or ASSERTED (a finding).
+
+    `only_unsent` limits the registry to its `unsent_only` entries (used when sweeping dossiers).
 
     Matching happens against `normalise(text)`, a whitespace-collapsed, tag-stripped,
     unicode-folded view, so a claim is caught however it is spelled. Every window the
@@ -419,9 +519,14 @@ def scan_text(rel: str, text: str) -> list[Finding]:
         """First normalised index whose source offset is >= `offset` (src is monotone)."""
         return bisect.bisect_left(src, offset)
 
+    dossier_file = _dossier_of(rel) is not None and _DOSSIER_SURFACE.search(rel) is not None
     for entry in RETIRED:
         scope = entry.get("scope")
         if scope and scope not in rel:
+            continue
+        if entry.get("unsent_only") and not (dossier_file and _unsent(_dossier_of(rel))):
+            continue
+        if only_unsent and not entry.get("unsent_only"):
             continue
         scope_any = entry.get("scope_any")
         if scope_any and not any(s in rel for s in scope_any):
@@ -527,6 +632,9 @@ def scan_text(rel: str, text: str) -> list[Finding]:
                 # "instead of / rather than <match>" excuses ONLY when the retired claim is its
                 # immediate object (within 25 chars, no clause boundary), never a later clause.
                 or _INSTEAD_OF.search(before)
+                # A line opening with a prohibition label ("Don't say:", "Never say:", "Avoid:", "Banned:")
+                # excuses items past the 80-char lookback window.
+                or _PROHIBITION_LINE.match(lines[first])
             )
             if excused:
                 continue  # documenting the ban, not committing it
@@ -537,6 +645,17 @@ def scan_text(rel: str, text: str) -> list[Finding]:
 
 
 SKIPPED: list[str] = []   # files handed to us that we could NOT read. Never silently.
+STAMPED: list[str] = []   # projects/ files stamped OUTDATED at the top. Listed, never silent.
+
+_STAMP = re.compile(r"^\W{0,6}OUTDATED\b", re.M)
+_STAMP_CITES = re.compile(r"superseded\s+by|ADR-\d{4}|00-facts", re.I)
+
+
+def _stamped_outdated(rel: str, text: str) -> bool:
+    if not rel.startswith("projects/"):
+        return False
+    head = "\n".join(text.split("\n")[:12])
+    return any(_STAMP_CITES.search(ln) for ln in head.split("\n") if _STAMP.search(ln))
 
 
 def scan_paths(paths: list[Path]) -> list[Finding]:
@@ -546,8 +665,9 @@ def scan_paths(paths: list[Path]) -> list[Finding]:
     open manufactures exactly the false confidence it exists to end. It cannot read a PDF (that
     is fine and honest), but it must say so, not report CLEAN for a file it never opened.
     """
-    global SKIPPED
+    global SKIPPED, STAMPED
     SKIPPED = []
+    STAMPED = []
     findings: list[Finding] = []
     for p in paths:
         if _excluded(p):
@@ -566,7 +686,10 @@ def scan_paths(paths: list[Path]) -> list[Finding]:
             rel = str(p.resolve().relative_to(REPO))
         except ValueError:
             rel = str(p)
-        findings.extend(scan_text(rel, text))
+        if _stamped_outdated(rel, text):
+            STAMPED.append(rel)
+            continue
+        findings.extend(scan_text(rel, text, only_unsent=bool(_dossier_path(p))))
     return findings
 
 
@@ -601,6 +724,10 @@ def live_surface() -> list[Path]:
     for g in SCAN_GLOBS:
         for p in REPO.glob(g):
             if p.is_file() and not _excluded(p):
+                seen[str(p.resolve())] = p
+    for g in DOSSIER_GLOBS:
+        for p in REPO.glob(g):
+            if p.is_file() and _dossier_path(p) and _unsent(_dossier_of(_dossier_path(p))):
                 seen[str(p.resolve())] = p
     rel = {str(p.resolve().relative_to(REPO)): k for k, p in seen.items()}
     ignored = _gitignored(sorted(rel))
@@ -663,13 +790,13 @@ CASES: list[tuple[str, str, str, bool]] = [
 
     # the assertion override
     ("an assertion label overrides a nearby warning",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      '- **Résumé-ready:** "Built the entire platform solo, end to end."', True),
 
     # the banner mechanism: a genuine dated correction excuses the line below it, but an
     # unrelated strong word does NOT (it needs an ADR/date to count as an actual correction)
     ("a dated correction banner two lines up excuses the bare claim below it",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "> Corrected 2025-01-01 (ADR-0001): this framing is retired.\n"
      "The team page still describes it as: built the entire platform solo.", False),
     ("an unrelated strong word nearby must NOT excuse it without an ADR/date",
@@ -710,10 +837,10 @@ CASES: list[tuple[str, str, str, bool]] = [
 
     # same-line retirement verb, and the "different claim nearby" guard
     ("a retirement verb attached to THIS claim, on the same line, still excuses it",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      '"built the entire platform solo" is retired wording.', False),
     ("a correction about a DIFFERENT claim nearby must not excuse THIS one",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      'The launch page says the founder built the entire platform solo (auto-deploy is retired '
      'wording, say "automatic deploys").', True),
 
@@ -723,7 +850,7 @@ CASES: list[tuple[str, str, str, bool]] = [
 
     # 1. line split: the claim wraps across a markdown line break
     ("BYPASS line-split: the claim wraps across a markdown line break",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "- Built the entire platform\n  solo, from data model to deploy.", True),
 
     # 2. HTML interpolation: an inline tag lands mid-phrase
@@ -744,28 +871,28 @@ CASES: list[tuple[str, str, str, bool]] = [
 
     # 4. unicode dash variants
     ("BYPASS unicode: auto‑deploy (U+2011 non-breaking hyphen)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old auto‑deploy step.", True),
     ("BYPASS unicode: auto‐deploy (U+2010 hyphen)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old auto‐deploy step.", True),
     ("BYPASS unicode: auto\u2013deploy (U+2013 en dash)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old auto\u2013deploy step.", True),
 
     # 5. zero-width / invisible
     ("BYPASS unicode: auto-​deploy (U+200B zero-width space inside the word)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old auto-​deploy step.", True),
 
     # 6. confusable letters
     ("BYPASS unicode: аuto-deploy (U+0430 Cyrillic а, renders as Latin a)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old аuto-deploy step.", True),
 
     # 7. fullwidth ASCII
     ("BYPASS unicode: auto－deploy (U+FF0D fullwidth hyphen-minus)",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The pipeline still runs the old auto－deploy step.", True),
 
     # 8. whitespace slack
@@ -778,7 +905,7 @@ CASES: list[tuple[str, str, str, bool]] = [
 
     # the replacement wording must not fire
     ("the correct replacement wording must NOT fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "A three-person team built the platform; each owned one layer of the stack.", False),
 
     # 'correct*' IS NOT A RETRACTION ON ITS OWN. A real audit of this file found it
@@ -786,10 +913,10 @@ CASES: list[tuple[str, str, str, bool]] = [
     # not a genuine retraction. It now needs a corroborating cue (a date, an ADR-style
     # reference, "old", or the quoted old claim): the shape of a real correction note.
     ("an ASSERTION dressed as a 'correction' does NOT excuse the retired claim",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "The correction here is that she built the entire platform solo.", True),
     ("a real correction that CITES the old claim (old + quoted) IS still excused",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      'The real number is 200,000 active users. This corrects the old "1 million+ active users" '
      'figure.', False),
 
@@ -819,33 +946,47 @@ CASES: list[tuple[str, str, str, bool]] = [
     # "instead of X" / "rather than X" excuses X only when X is the IMMEDIATE object,
     # never a later, separate clause.
     ("'instead of' with the retired claim as a LATER clause (not its object) MUST still fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Instead of a slow rollout, the team decided to use auto-deploy for every commit.", True),
     ("'instead of <the retired claim>' (the OBJECT rejection) must NOT fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Instead of auto-deploy, the pipeline now runs a manual review step before shipping.", False),
 
     # a lookbehind in a rule keeps the TRUE neighbouring wording quiet
     ("a lookbehind rule: 'its one integration' must fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Acme Sync's one integration is the Globex ledger.", True),
     ("a lookbehind rule: 'its only integration' must fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Its only integration is the Globex ledger.", True),
     ("a lookbehind rule: the TRUE 'more than one integration' must NOT fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Acme Sync ships more than one integration.", False),
     ("a lookbehind rule: the TRUE 'several integrations' must NOT fire",
-     "knowledge-base/06-projects-portfolio.md",
+     "knowledge-base/00-facts.md",
      "Its integrations include the Globex ledger and the Initech CRM.", False),
     ("a .claude/rules/ path is checked like any other live surface",
      ".claude/rules/application-protocol.md",
      "Lead with: built the entire platform solo.", True),
+    ("a '**Never say:**' label does not act as a paste-this assertion label",
+     "knowledge-base/12-application-answers.md",
+     '**Never say:** "built the entire platform solo."', False),
+    ("a long '**Don\'t say.**' prohibition line excuses items past the 80-char window",
+     "knowledge-base/17-writing.md",
+     "**Don't say.** An unrelated opener listing several retired titles, old dates, and placeholders; "
+     '"built the entire platform solo".', False),
 ]
 
 
+def split_untouched(findings: list, root: Path = REPO) -> tuple[list, list]:
+    """(failing, untouched): a hit in an unsent dossier with no jd-map.md is an untouched lead."""
+    untouched = [f for f in findings if (d := _dossier_of(f.path)) and _unsent(d)
+                 and not (root / "applications" / d / "jd-map.md").exists()]
+    return [f for f in findings if f not in untouched], untouched
+
+
 def selftest() -> int:
-    global RETIRED, REPO
+    global RETIRED, REPO, _TRACKER_STATUS
     saved = RETIRED
     RETIRED = _EXAMPLE_RETIRED
     passed = failed = 0
@@ -905,6 +1046,71 @@ def selftest() -> int:
                     else:
                         failed += 1
                     print(f"  {'✓ scope  ' if good else '✗ SCOPE  '}  {label}")
+            # projects/ text globs, CLAIMS-MANIFEST exclusion, OUTDATED stamp, unsent_only, split_untouched
+            (REPO / "projects" / "_shared").mkdir(parents=True, exist_ok=True)
+            (REPO / "projects" / "clinic" / "app").mkdir(parents=True, exist_ok=True)
+            for rel, body in (
+                ("projects/index.md", "# Index\n"),
+                ("projects/_shared/notes.md", "# Shared\n"),
+                ("projects/clinic/01-overview.md", "# Overview\n"),
+                ("projects/clinic/app/README.md", "# Nested repo\n"),
+                ("projects/clinic/notes.md", "# Loose note\n"),
+                ("projects/CLAIMS-MANIFEST.md", "domain: example.com\n"),
+            ):
+                (REPO / rel).write_text(body, encoding="utf-8")
+            live2 = {str(p.resolve().relative_to(REPO)) for p in live_surface()}
+            proj_checks = [
+                ("scope: projects/*.md, _shared/*.md, and <folder>/NN-*.md are swept",
+                 "projects/index.md" in live2 and "projects/_shared/notes.md" in live2
+                 and "projects/clinic/01-overview.md" in live2),
+                ("scope: nested repos and non-NN files under projects/ are excluded",
+                 "projects/clinic/app/README.md" not in live2 and "projects/clinic/notes.md" not in live2
+                 and _excluded(REPO / "projects/clinic/app/README.md")),
+                ("scope: projects/CLAIMS-MANIFEST.md is excluded",
+                 "projects/CLAIMS-MANIFEST.md" not in live2
+                 and _excluded(REPO / "projects/CLAIMS-MANIFEST.md")),
+                ("scope: OUTDATED stamp citing superseder skips projects/ file only",
+                 _stamped_outdated("projects/clinic/01-a.md", "# 01\n\n> OUTDATED - superseded by ADR-0001.\n")
+                 and not _stamped_outdated("projects/clinic/01-a.md", "# 01\n\n> OUTDATED.\n")
+                 and not _stamped_outdated("knowledge-base/03-career-narrative.md", "# OUTDATED - superseded by ADR-0001\n")),
+            ]
+            # unsent_only and split_untouched against stubbed tracker status
+            saved_status = _TRACKER_STATUS
+            saved_retired = RETIRED
+            try:
+                _TRACKER_STATUS = {"acme-nurse": "lead", "globex-acct": "applied"}
+                RETIRED = [{"id": "example-unsent", "pattern": r"old tagline copy",
+                            "why": "test", "instead": "none", "unsent_only": True}]
+                (REPO / "applications" / "acme-nurse" / "cover-letter").mkdir(parents=True)
+                (REPO / "applications" / "globex-acct" / "cover-letter").mkdir(parents=True)
+                proj_checks.append((
+                    "unsent_only: flags unsent dossier cover/resume/application, ignores sent and non-dossier",
+                    bool(scan_text("applications/acme-nurse/cover-letter/cover-note.md", "old tagline copy"))
+                    and bool(scan_text("applications/acme-nurse/resume/resume.html", "old tagline copy"))
+                    and bool(scan_text("applications/acme-nurse/application.md", "old tagline copy"))
+                    and not scan_text("applications/globex-acct/cover-letter/cover-note.md", "old tagline copy")
+                    and not scan_text("knowledge-base/17-writing.md", "old tagline copy")
+                ))
+                f_lead = Finding("applications/acme-nurse/cover-letter/cover-note.md", 1, "example-unsent", "", "", "")
+                f_sent = Finding("applications/globex-acct/cover-letter/cover-note.md", 1, "example-unsent", "", "", "")
+                fail0, note0 = split_untouched([f_lead], REPO)
+                fail_s, note_s = split_untouched([f_sent], REPO)
+                (REPO / "applications" / "acme-nurse" / "jd-map.md").write_text("# map\n", encoding="utf-8")
+                fail1, note1 = split_untouched([f_lead], REPO)
+                proj_checks.append((
+                    "split_untouched: unsent dossier without jd-map.md is a note; with jd-map.md or sent it fails",
+                    not fail0 and note0 == [f_lead] and fail_s == [f_sent] and not note_s
+                    and fail1 == [f_lead] and not note1
+                ))
+            finally:
+                _TRACKER_STATUS = saved_status
+                RETIRED = saved_retired
+            for label, good in proj_checks:
+                if good:
+                    passed += 1
+                else:
+                    failed += 1
+                print(f"  {'✓ scope  ' if good else '✗ SCOPE  '}  {label}")
         finally:
             REPO = saved_repo
     print()
@@ -939,18 +1145,30 @@ def main(argv: list[str]) -> int:
         where = f"{len(paths)} live-surface files"
 
     findings = scan_paths(paths)
+    untouched = []
+    if not args:
+        findings, untouched = split_untouched(findings)
 
     print(f"canon.py: checked {where} against {len(RETIRED)} retired claims")
     print("  scanned:     knowledge-base/, resume/, CLAUDE.md, STRUCTURE.md, README.md, "
           "docs/DESIGN.md, .claude/commands|workflows")
-    print("  NOT checked: ops/ (immutable history), applications/ (a dedicated per-application "
-          "claim checker, if you have one, owns that surface)")
+    print("  NOT checked: ops/ (immutable history), the rest of applications/ (verify_claims.py owns those), "
+          "projects/ nested repos and non-NN files")
+    print("  also scanned: projects/*.md, projects/_shared/*.md, projects/<folder>/NN-*.md, "
+          "and unsent dossiers' outbound files for unsent-only entries")
+    if STAMPED:
+        print(f"  skipped, stamped OUTDATED at the top ({len(STAMPED)}): "
+              + ", ".join(sorted({x.split("/")[1] if x.count("/") > 1 else x for x in STAMPED})))
     if SKIPPED:
         print(f"  🔴 NOT READ ({len(SKIPPED)}): a verdict below does NOT cover these:")
         for s in SKIPPED[:8]:
             print(f"       {s}")
         if len(SKIPPED) > 8:
             print(f"       …and {len(SKIPPED) - 8} more")
+    if untouched:
+        leads = sorted({_dossier_of(f.path) for f in untouched})
+        print(f"  note: {len(untouched)} hit(s) in {len(leads)} untouched unsent dossier(s) (no jd-map.md); "
+              "verify_claims.py R9b blocks each before it ships: " + ", ".join(leads))
 
     if not findings:
         scope = "the files it read" if SKIPPED else "any live surface"

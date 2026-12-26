@@ -20,7 +20,7 @@ file it hands you), how much it checks in mid-task versus just finishing and rep
 ## Résumé writing
 
 The baseline is already set: every number must be real and sourced (`CLAUDE.md` §0.1 and §5), and
-every résumé and cover letter gets five independent review passes before you see it (§13.1). This
+every résumé and cover letter gets one honesty review before you see it (§13.1). This
 section is only for anything you would add on top of that default: a personal formatting
 preference, or a section you always want kept or dropped. How the lines sound is owned by
 `knowledge-base/17-writing.md`.
@@ -68,7 +68,7 @@ says so instead of rewriting history.
 
 - `knowledge-base/INDEX.md`: the map this file is part of, and the other required files it points
   to
-- `knowledge-base/01-profile-and-identity.md`: where facts about you live, as opposed to
+- `knowledge-base/00-facts.md`: where facts about you live, as opposed to
   preferences about how those facts get used
 - `knowledge-base/17-writing.md`: the one owner of how your writing sounds
 - `knowledge-base/09-current-search.md`: the file whose update cadence and format your

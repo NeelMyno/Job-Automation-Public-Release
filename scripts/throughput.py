@@ -27,6 +27,7 @@ tracker yet, or scripts/config.py has an error in it (a warning, never a pass).
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import re
 import subprocess
@@ -39,6 +40,7 @@ from pathlib import Path
 # placement) so `import config` also resolves if this module is ever imported rather than run
 # directly, matching the pattern outreach_queue.py already uses for its own sibling import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from records import plain_quotes  # noqa: E402
 
 if __name__ == "__main__" and "--selftest" in sys.argv:  # a throwaway copy that holds none of your files
     import voice_check
@@ -228,7 +230,7 @@ def ready_but_never_sent() -> list[Finding]:
     sent_folders = set()
     tracker = REPO / "pipeline" / "tracker.html"
     if tracker.is_file():
-        src = tracker.read_text(encoding="utf-8", errors="replace")
+        src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
         for rec in re.split(r"\n\s*\{", src):
             fm = re.search(r'folder:\s*"(applications/[^"]+)"', rec)
             sm = re.search(r'status:\s*"([^"]+)"', rec)
@@ -272,7 +274,7 @@ def _tracker_dead_folders() -> set[str]:
     dead: set[str] = set()
     tracker = REPO / "pipeline" / "tracker.html"
     if tracker.is_file():
-        src = tracker.read_text(encoding="utf-8", errors="replace")
+        src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
         for rec in re.split(r"\n\s*\{", src):
             fm = re.search(r'folder:\s*"applications/([^"/]+)', rec)
             sm = re.search(r'status:\s*"([^"]+)"', rec)
@@ -281,13 +283,408 @@ def _tracker_dead_folders() -> set[str]:
     return dead
 
 
-def cover_missing() -> list[Finding]:
-    """A dossier with a rendered résumé PDF but NO cover-letter PDF.
+FACTS_FILE = "knowledge-base/00-facts.md"
+CANON_FILE = "scripts/canon.py"
+CANON_ENTRY = r'^[[:space:]]*"(id|pattern)":'
+FACT_LINE = re.compile(r"^- \*\*F-")
 
-    A cover letter PDF is treated as MANDATORY in every application bundle, exactly like the
-    résumé, and travels with it. A cover letter left optional is one that quietly never gets
-    attached. If a dossier is real enough to have a tailored résumé PDF, it's real enough to have a
-    cover PDF. Dead dossiers (rejected/withdrawn/closed/passed, never applying) are exempt.
+
+def _fact_text(line: str) -> str:
+    """An F- line's fact text: HTML comments removed, whitespace collapsed."""
+    return " ".join(re.sub(r"<!--.*?-->", "", line).split())
+
+
+def _fact_commit(depth: int = 60, purge_only: bool = False) -> tuple[int, str] | None:
+    """(time, sha) of the newest commit whose 00-facts.md diff touched a fact: a `- **F-` line, or a
+    line inside a fenced block under `## 9. Machine block`. Returns None when 00-facts.md is absent
+    or the folder is not a git repo. With purge_only=True, adding `- **F-` lines outside `## 9.`
+    does not count because it retires nothing a built PDF already says."""
+    if not (REPO / FACTS_FILE).is_file():
+        return None
+    rc, out = sh(["git", "log", f"-n{depth}", "--format=@@COMMIT %ct %h", "-p", "-U100000", "--", FACTS_FILE])
+    if rc != 0:
+        return None
+    for chunk in out.split("@@COMMIT ")[1:]:
+        lines = chunk.splitlines()
+        head = lines[0].split()
+        state = {"-": [False, False], "+": [False, False]}   # per side: [inside ## 9., inside a fence]
+        body = False
+        gone: Counter = Counter()
+        came: Counter = Counter()
+        came9: set = set()
+        hit = False
+        for ln in lines[1:]:
+            if ln.startswith("@@"):
+                body = True
+                continue
+            if not body or not ln or ln[0] not in " +-":
+                continue
+            text, sides = ln[1:], ("-", "+") if ln[0] == " " else (ln[0],)
+            for sd in sides:
+                st = state[sd]
+                if text.startswith("## "):
+                    st[0], st[1] = text.startswith("## 9."), False
+                fence = st[0] and text.startswith("```")
+                if ln[0] != " ":
+                    if FACT_LINE.match(text):
+                        norm = _fact_text(text)
+                        if ln[0] == "-":
+                            gone[norm] += 1
+                        else:
+                            came[norm] += 1
+                            if st[0]:
+                                came9.add(norm)
+                    elif st[0] and (st[1] or fence):
+                        hit = True
+                if fence:
+                    st[1] = not st[1]
+            if hit:
+                break
+        removed, added = gone - came, came - gone
+        if hit or removed or any(not purge_only or n in came9 for n in added):
+            return int(head[0]), head[1]
+    return None
+
+
+def _unsent_dossiers() -> list[Path]:
+    """Dossiers with a rendered résumé PDF that never went out (skipping scaffold dossiers and HTML comments)."""
+    sent = set()
+    tracker = REPO / "pipeline" / "tracker.html"
+    if tracker.is_file():
+        for rec in re.split(r"\n\s*\{", plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))):
+            fm = re.search(r'folder:\s*"(applications/[^"]+)"', rec)
+            sm = re.search(r'status:\s*"([^"]+)"', rec)
+            if fm and sm and sm.group(1) in {"applied", "rejected", "interview", "offer", "passed", "ghosted"}:
+                sent.add(fm.group(1).rstrip("/"))
+    out = []
+    for d in sorted({p.parent.parent for p in REPO.glob("applications/*/resume/*.pdf")}):
+        if is_scaffold_dossier(d.name) or f"applications/{d.name}" in sent:
+            continue
+        blob = "".join(_visible(f.read_text(encoding="utf-8", errors="replace"))
+                       for f in (d / "application.md", d / "README.md") if f.is_file())
+        if blob and (SUBMITTED.search(blob) or DEAD.search(blob) or _RESUME_SENT.search(blob)):
+            continue
+        out.append(d)
+    return out
+
+
+_PDF_PATHS = ("applications/x/resume/x.pdf", "applications/x/cover-letter/x.pdf")
+
+
+def _canon_added(sha: str) -> list[dict] | None:
+    """Whole new RETIRED entries added by a canon.py commit, or None if it edits/removes any entry."""
+    rc, diff = sh(["git", "show", "-U0", "--format=", sha, "--", CANON_FILE])
+    if rc != 0:
+        return None
+    entries: list[dict] = []
+    cur: dict | None = None
+    for ln in diff.splitlines():
+        if ln.startswith("@@"):
+            cur = None
+            continue
+        if ln.startswith(("+++", "---")):
+            continue
+        if ln.startswith("-") and re.search(r'"(?:id|pattern)":', ln):
+            return None
+        if not ln.startswith("+"):
+            continue
+        txt = ln[1:]
+        m = re.search(r'"id":\s*(?:"([^"]*)")?', txt)
+        if m:
+            cur = {"id": m.group(1) or None, "scope": None, "scope_any": None}
+            entries.append(cur)
+        elif cur is None:
+            if re.search(r'"pattern":', txt):
+                return None
+            continue
+        m = re.search(r'"scope":\s*"([^"]*)"', txt)
+        if m:
+            cur["scope"] = m.group(1)
+        m = re.search(r'"scope_any":\s*\(([^)]*)\)', txt)
+        if m:
+            cur["scope_any"] = re.findall(r'"([^"]*)"', m.group(1))
+    return entries or None
+
+
+def _canon_commit_misses_pdfs(sha: str) -> bool:
+    """True only when a canon.py commit only adds entries scoped away from résumé/cover paths."""
+    entries = _canon_added(sha)
+    if not entries:
+        return False
+
+    def reaches(e: dict, p: str) -> bool:
+        return not (e["scope"] and e["scope"] not in p) and not (e["scope_any"] and not any(s in p for s in e["scope_any"]))
+    return not any(reaches(e, p) for e in entries for p in _PDF_PATHS)
+
+
+def _canon_registry() -> dict | None:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import canon
+        return {e.get("id"): e for e in canon.RETIRED}
+    except Exception:
+        return None
+
+
+def _canon_marks(depth: int = 40) -> tuple[tuple[int, str] | None, list[tuple[int, str, list[str]]]]:
+    """Walk canon.py registry commits newest first: returns (time mark, pure additions newer than it)."""
+    if not (REPO / CANON_FILE).is_file():
+        return None, []
+    rc, out = sh(["git", "log", f"-n{depth}", "--format=%ct %h", "-E", "-G", CANON_ENTRY, "--", CANON_FILE])
+    if rc != 0:
+        return None, []
+    registry = _canon_registry()
+    adds: list[tuple[int, str, list[str]]] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or not parts[0].isdigit() or _canon_commit_misses_pdfs(parts[1]):
+            continue
+        entries = _canon_added(parts[1])
+        ids = [e["id"] for e in entries or []]
+        if entries and registry is not None and all(i and i in registry for i in ids):
+            adds.append((int(parts[0]), parts[1], ids))
+            continue
+        return (int(parts[0]), parts[1]), adds
+    return None, adds
+
+
+def _canon_mark(depth: int = 40) -> tuple[int, str] | None:
+    return _canon_marks(depth)[0]
+
+
+_PDF_TEXT: dict[tuple[str, int, int], str | None] = {}
+_PDF_NORM: dict[tuple[str, int, int], str] = {}
+_PDF_HITS: dict[tuple[str, int, int, str], set] = {}
+
+
+def _pdf_text(pdf: Path) -> str | None:
+    """The PDF's text via PyMuPDF, cached per path/mtime/size; None if unreadable or PyMuPDF absent."""
+    st = pdf.stat()
+    key = (str(pdf), st.st_mtime_ns, st.st_size)
+    if key not in _PDF_TEXT:
+        try:
+            import fitz  # PyMuPDF
+            with fitz.open(str(pdf)) as doc:
+                _PDF_TEXT[key] = "\n".join(pg.get_text() for pg in doc)
+        except Exception:
+            _PDF_TEXT[key] = None
+    return _PDF_TEXT[key]
+
+
+def _pdf_carries(pdf: Path, rel_html: str, ids: list[str]) -> list[str] | None:
+    """Added canon rule ids asserted by this PDF's text, or None if text/canon cannot be read."""
+    text = _pdf_text(pdf)
+    if text is None:
+        return None
+    st = pdf.stat()
+    key = (str(pdf), st.st_mtime_ns, st.st_size, rel_html)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import canon
+        reg = {e.get("id"): e for e in canon.RETIRED}
+        if key[:3] not in _PDF_NORM:
+            _PDF_NORM[key[:3]] = canon.normalise(text)[0]
+        norm = _PDF_NORM[key[:3]]
+        if not any(re.search(reg[i]["pattern"], norm, re.I) for i in ids):
+            return []
+        if key not in _PDF_HITS:
+            _PDF_HITS[key] = {f.rule_id for f in canon.scan_text(rel_html, text)}
+    except Exception:
+        return None
+    return [i for i in ids if i in _PDF_HITS[key]]
+
+
+RERENDER_STAMP = re.compile(
+    r"re-rendered byte-identical @(\d{9,11}) ((?:resume|cover-letter)/[^\n]+?\.pdf) "
+    r"sha256:([0-9a-f]{16})\b"
+)
+
+
+def stale_after_purge() -> list[Finding]:
+    """Flag unsent dossier résumé/cover PDFs rendered before a fact edit in 00-facts.md, an edited/removed
+    canon.py RETIRED entry, or a newly added RETIRED entry whose pattern the PDF text asserts.
+    A matching `re-rendered byte-identical @<epoch> <subpath> sha256:<16 hex>` line in README.md clears it."""
+    cm, adds = _canon_marks()
+    marks = [(cm[0], cm[1], "canon registry")] if cm else []
+    fc = _fact_commit(purge_only=True)
+    if fc:
+        marks.append((fc[0], fc[1], "a fact in " + FACTS_FILE))
+    tmark = max(marks) if marks else None
+    adds = [a for a in adds if not tmark or a[0] > tmark[0]]
+    if not tmark and not adds:
+        return []
+    dossiers = _unsent_dossiers()
+    if not dossiers:
+        return []
+    pdfs = {d: sorted(list(d.glob("resume/*.pdf")) + list(d.glob("cover-letter/*.pdf"))) for d in dossiers}
+    oldest = min([a[0] for a in adds] + ([tmark[0]] if tmark else []))
+    _, log = sh(["git", "log", f"--since=@{oldest}", "--format=@@ %ct", "--name-only", "--",
+                 ":(glob)applications/*/resume/*.pdf", ":(glob)applications/*/cover-letter/*.pdf"])
+    committed: dict[str, int] = {}
+    t = 0
+    for ln in log.splitlines():
+        if ln.startswith("@@ "):
+            t = int(ln[3:])
+        elif ln.strip():
+            committed[ln.strip()] = max(committed.get(ln.strip(), 0), t)
+    recent = [str(p.relative_to(REPO)) for ps in pdfs.values() for p in ps if p.stat().st_mtime >= oldest]
+    dirty_set = set()
+    if recent:
+        _, dirty = sh(["git", "status", "--porcelain", "-uall", "--", *recent])
+        dirty_set = {ln[3:].strip().strip('"') for ln in dirty.splitlines() if ln.endswith(".pdf")}
+    out: list[Finding] = []
+    for d in dossiers:
+        readme = d / "README.md"
+        stamps = RERENDER_STAMP.findall(readme.read_text(encoding="utf-8", errors="replace")) if readme.is_file() else []
+        timed, carried = [], []
+        for pdf in pdfs[d]:
+            rel = str(pdf.relative_to(REPO))
+            sub = pdf.parent.name + "/" + pdf.name
+
+            def older(when: int) -> bool:
+                if committed.get(rel, 0) >= when or (rel in dirty_set and pdf.stat().st_mtime >= when):
+                    return False
+                return not any(int(ep) >= when and name == sub
+                               and hashlib.sha256(pdf.read_bytes()).hexdigest()[:16] == h for ep, name, h in stamps)
+            if tmark and older(tmark[0]):
+                timed.append(sub)
+                continue
+            html = f"applications/{d.name}/" + ("resume/resume.html" if pdf.parent.name == "resume"
+                                                 else "cover-letter/cover-letter.html")
+            for when, sha, ids in adds:
+                if not older(when):
+                    continue
+                hit = _pdf_carries(pdf, html, ids)
+                if hit is None:
+                    carried.append(f"{sub} (unreadable, rendered before canon registry changed ({sha}))")
+                    break
+                if hit:
+                    carried.append(f"{sub} (carries retired `{'`, `'.join(hit)}`, added in {sha})")
+                    break
+        parts = []
+        if timed:
+            parts.append(f"{', '.join(timed)} rendered before {tmark[2]} changed ({tmark[1]})")
+        parts.extend(carried)
+        if parts:
+            out.append(Finding(
+                "MEDIUM", "stale-after-purge",
+                f"{d.name}: " + "; ".join(parts),
+                "re-render and re-gate before sending: the change may retire a line this PDF still carries."))
+    return out
+
+
+def resume_fails_gate(gate=None) -> list[Finding]:
+    """Flag unsent dossier résumé PDFs that fail resume_gate (uses check_cached when present, else check_pdf)."""
+    pdfs = [p for d in _unsent_dossiers() for p in sorted((d / "resume").glob("*.pdf"))]
+    if not pdfs:
+        return []
+    if gate is None:
+        import resume_gate
+        gate = getattr(resume_gate, "check_cached", None) or (
+            lambda ps: [resume_gate.check_pdf(p) for p in ps]
+        )
+    out: list[Finding] = []
+    for pdf, f in zip(pdfs, gate(pdfs) if pdfs else []):
+        if f and f.is_fail():
+            out.append(Finding(
+                "HIGH", "resume-fails-gate",
+                f"{pdf.parent.parent.name}: {pdf.name} fails resume_gate: {f.problems[0][:140]}",
+                "rebuild it from resume/resume.html before filling or sending, or mark the dossier dead."))
+    return out
+
+
+OUTBOUND = ("application.md", "cover-letter/cover-note.md", "cover-letter/short-message.md",
+            "resume/resume.html", "resume/tailoring.md")
+
+
+def _changed_at(rel: str) -> int | None:
+    """File mtime if uncommitted edits exist, else time of the newest commit that added a line."""
+    p = REPO / rel
+    if not p.is_file():
+        return None
+    _, st = sh(["git", "status", "--porcelain", "--", rel])
+    if st.strip():
+        return int(p.stat().st_mtime)
+    rc, log = sh(["git", "log", "--format=@%ct", "--numstat", "--", rel])
+    ct = None
+    for line in log.splitlines() if rc == 0 else []:
+        if line.startswith("@"):
+            ct = line[1:].strip()
+        elif ct and line.strip() and line.split("\t")[0] not in ("0", "-"):
+            return int(ct)
+    return int(p.stat().st_mtime)
+
+
+def outbound_older_than_map() -> list[Finding]:
+    """In an unsent dossier with a jd-map.md, flag OUTBOUND files older than jd-map.md or newest 00-facts change."""
+    fc = _fact_commit()
+    out: list[Finding] = []
+    for d in _unsent_dossiers():
+        if not (d / "jd-map.md").is_file():
+            continue
+        base = f"applications/{d.name}/"
+        mapped = _changed_at(base + "jd-map.md") or 0
+        stale = []
+        no_cover = _safe_cover_slot(d) == "none"
+        for rel in OUTBOUND:
+            if no_cover and rel.startswith("cover-letter/"):
+                continue
+            t = _changed_at(base + rel)
+            if t is None:
+                continue
+            why = [w for w, ok in (("jd-map.md", t < mapped), (f"00-facts ({fc[1]})" if fc else "", bool(fc) and t < fc[0]))
+                   if ok]
+            if why:
+                stale.append(f"{rel} (older than {' and '.join(why)})")
+        if stale:
+            out.append(Finding(
+                "HIGH", "outbound-older-than-map",
+                f"{d.name}: {'; '.join(stale)}",
+                "re-derive it from jd-map.md or add a dated 're-checked against jd-map.md' line before handoff."))
+    return out
+
+
+MASTER_REVIEW = "resume/master-review.md"
+_MASTER_SHA = re.compile(r"^master sha256:\s*([0-9a-f]{64})\s*$", re.M)
+
+
+def master_review_note() -> str | None:
+    """Optional note when resume/master-review.md is missing or stale against resume/resume.html.
+    Never blocks or refuses (exit 0 unaffected)."""
+    master = REPO / "resume" / "resume.html"
+    if not master.is_file():
+        return None
+    want = hashlib.sha256(master.read_bytes()).hexdigest()
+    rev = REPO / MASTER_REVIEW
+    m = _MASTER_SHA.search(rev.read_text(encoding="utf-8", errors="replace")) if rev.is_file() else None
+    if m and m.group(1) == want:
+        return None
+    if not rev.is_file():
+        what = f"{MASTER_REVIEW} is missing"
+    elif not m:
+        what = f"{MASTER_REVIEW} records no 'master sha256:' line"
+    else:
+        what = f"{MASTER_REVIEW} reviewed master {m.group(1)[:12]}; resume/resume.html is now {want[:12]}"
+    return f"master review (optional note): {what} (run /wave master-review to refresh it)."
+
+
+def _safe_cover_slot(d: Path) -> str:
+    """Read application.md's `Cover slot:` marker via fill_ready.cover_slot when available, else 'unknown'."""
+    try:
+        from fill_ready import cover_slot
+    except (ImportError, AttributeError):
+        return "unknown"
+    try:
+        return cover_slot(d)
+    except Exception:
+        return "unknown"
+
+
+def cover_missing() -> list[Finding]:
+    """A dossier with a rendered résumé PDF but NO cover-letter PDF, where the application can carry one.
+
+    A cover is written whenever application.md's `Cover slot:` is not `none` (`unknown` or no marker
+    writes one). Dead dossiers, scaffold dossiers, and recruiter résumé-sends are exempt.
     """
     out: list[Finding] = []
     dead_folders = _tracker_dead_folders()
@@ -300,15 +697,15 @@ def cover_missing() -> list[Finding]:
             if f.is_file():
                 blob += _visible(f.read_text(encoding="utf-8", errors="replace"))
         if DEAD.search(blob) or _RESUME_SENT.search(blob):
-            continue  # a dead dossier, or a recruiter résumé-send (no form, no cover field), needs no cover
+            continue
         cover_dir = d / "cover-letter"
         covers = list(cover_dir.glob("*.pdf")) if cover_dir.is_dir() else []
-        if not covers:
+        if not covers and _safe_cover_slot(d) != "none":
             out.append(Finding(
                 "HIGH", "cover-missing",
                 f"{d.name}: has a résumé PDF but NO cover-letter PDF",
-                "a cover letter PDF is mandatory in every application bundle, like the résumé. "
-                "Render + gate the cover BEFORE the form is filled."))
+                "a cover letter PDF is expected whenever application.md's `Cover slot:` is not `none`. "
+                "Render and gate the cover BEFORE the form is filled."))
     return out
 
 
@@ -386,7 +783,7 @@ def duplicate_application() -> list[Finding]:
     tracker = REPO / "pipeline" / "tracker.html"
     if not tracker.is_file():
         return []
-    src = tracker.read_text(encoding="utf-8", errors="replace")
+    src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
 
     APPLIED = {"applied", "rejected", "passed", "interview", "offer", "ghosted"}
     applied_url: dict[str, tuple[str, str, str]] = {}
@@ -573,7 +970,7 @@ def tracker_behind_dossier() -> list[Finding]:
     tracker = REPO / "pipeline" / "tracker.html"
     if not tracker.is_file():
         return []
-    src = tracker.read_text(encoding="utf-8", errors="replace")
+    src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
     PRESUBMIT = {"lead", "sponsor", "active"}
     SUBMITTED_STATUS = {"applied", "rejected", "interview", "offer", "passed", "ghosted"}
     # Guard 2: a folder already linked to a submitted-status row is NOT undercounted, a SEPARATE
@@ -631,7 +1028,7 @@ def tracker_renders() -> list[Finding]:
     tracker = REPO / "pipeline" / "tracker.html"
     if not tracker.is_file() or not shutil.which("node"):
         return []
-    src = tracker.read_text(encoding="utf-8", errors="replace")
+    src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
     scripts = re.findall(r"<script[^>]*>(.*?)</script>", src, re.S | re.I)
     if not scripts:
         return []
@@ -839,37 +1236,61 @@ def not_agent_fill(text: str) -> bool:
         return True
     return bool(PASTE_KIT.search(text) and PASTE_KIT_REASON.search(text))
 DOM_EVIDENCE = re.compile(
-    r"_valueTracker|DOM[- ]verified|required[- ]empty|value[- ]tracker|react[- ]registered", re.I)
+    r"_valueTracker|DOM[- ]verified|required[- ]empty|value[- ]tracker|react[- ]registered"
+    r"|form_(?:blanks|persist)(?:\.js)?`?\W{0,4}(?:(?:only|leaves|left|showed|flags)\b|(?:blanks|mismatched)\b\W{0,4}(?:none|\[\]|=|only|\w+\s*\())"
+    r"|handover (?:gate )?exit 0"
+    r"|read back from the (?:\w+ ){0,2}DOM", re.I)
+
+_SENT_STATUS = {"applied", "interview", "offer", "rejected", "ghosted"}
+
+
+def _sent_folders(tracker_src: str) -> set[str]:
+    """Dossier names whose tracker row carries a sent status."""
+    out: set[str] = set()
+    for rec in re.split(r"\n\s*\{", tracker_src):
+        fm = re.search(r'folder:\s*"applications/([^"/]+)', rec)
+        sm = re.search(r'status:\s*"([^"]+)"', rec)
+        if fm and sm and sm.group(1) in _SENT_STATUS:
+            out.add(fm.group(1))
+    return out
+
+
+def _fill_unevidenced(text: str) -> bool:
+    """True when the record claims an agent fill (not exempted by a reasoned paste kit) with no DOM result."""
+    return bool(AGENT_FILL.search(text) and not not_agent_fill(text) and not DOM_EVIDENCE.search(text))
+
+
+def fill_claims_split() -> tuple[list[str], list[str]]:
+    """(open, left_behind): unevidenced agent-fill dossiers, split by whether already sent."""
+    tracker = REPO / "pipeline" / "tracker.html"
+    sent = _sent_folders(plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))) if tracker.is_file() else set()
+    open_: list[str] = []
+    behind: list[str] = []
+    for app in sorted(REPO.glob("applications/*/application.md")):
+        if is_scaffold_dossier(app.parent.name):
+            continue
+        if _fill_unevidenced(app.read_text(encoding="utf-8", errors="replace")):
+            (behind if app.parent.name in sent else open_).append(app.parent.name)
+    return open_, behind
 
 
 def agent_fill_without_dom_evidence() -> list[Finding]:
     """A dossier claiming the AGENT filled a form, with no evidence the DOM was ever checked.
 
     §14 documents the class in blunt terms: **the tool lies.** `fill_form` and `click` return
-    "Successfully filled" / "Successfully clicked" for operations that did not happen. Both failure
-    modes were caught in one session: a required checkbox that reported success and never
-    registered, and a free-text field that reported success and stayed empty while a second field
-    silently had its line breaks stripped.
+    "Successfully filled" / "Successfully clicked" for operations that did not happen.
 
-    A script cannot see a browser, so it cannot verify a fill. What it CAN do is refuse to let the
-    record *claim* an agent-verified fill with no evidence behind the claim, which is the same
-    discipline CLAUDE.md §0.1 applies to a quotation. If you filled it in yourself, or it went out
-    via a paste kit whose record names its reason (CAPTCHA, a login only you may do, terms that ban
-    automation, an ATS that rejects automation-browser submits), no agent-side DOM check applies and
-    this stays quiet. A bare "paste kit" with no reason does not silence it.
+    If you filled it in yourself, or it went out via a paste kit whose record names its reason
+    (CAPTCHA, a login only you may do, terms that ban automation, an ATS that rejects
+    automation-browser submits), no agent-side DOM check applies and this stays quiet. Sent
+    dossiers are separated into `behind` (counted in main()) instead of listed as open items.
     """
     out: list[Finding] = []
-    for app in sorted(REPO.glob("applications/*/application.md")):
-        if is_scaffold_dossier(app.parent.name):
-            continue
-        text = app.read_text(encoding="utf-8", errors="replace")
-        if not AGENT_FILL.search(text) or not_agent_fill(text):
-            continue
-        if DOM_EVIDENCE.search(text):
-            continue
+    open_, _behind = fill_claims_split()
+    for name in open_:
         out.append(Finding(
             "MEDIUM", "fill-claimed-not-evidenced",
-            f"{app.parent.name}: records an agent-driven fill with no DOM-verification evidence",
+            f"{name}: records an agent-driven fill with no DOM-verification evidence",
             "§14: the tool reports success for fills that did not happen. Record the check "
             "(required-empty count, _valueTracker parity, file bytes) or say you filled it "
             "yourself."))
@@ -942,7 +1363,7 @@ def recruiter_availability_unsourced() -> list[Finding]:
     tracker = REPO / "pipeline" / "tracker.html"
     if not tracker.is_file():
         return out
-    src = tracker.read_text(encoding="utf-8", errors="replace")
+    src = plain_quotes(tracker.read_text(encoding="utf-8", errors="replace"))
     for rec in re.split(r"\n\s*\{", src):
         sm = re.search(r'source:\s*"([^"]*)"', rec)
         if not sm:
@@ -1072,6 +1493,9 @@ def stale_work_sample() -> list[Finding]:
 
 CHECKS = [
     ("ready-but-never-sent", ready_but_never_sent),
+    ("stale-after-purge", stale_after_purge),
+    ("resume-fails-gate", resume_fails_gate),
+    ("outbound-older-than-map", outbound_older_than_map),
     ("paste-kit-incomplete", paste_kit_incomplete),
     ("stale-work-sample", stale_work_sample),
     ("duplicate-application", duplicate_application),
@@ -1498,7 +1922,167 @@ def selftest() -> int:
           _fetch_live_resume("http://127.0.0.1:9/none.pdf", timeout=0.5) is None)
 
     # Coverage: every registered check must be exercised above.
-    exercised = {"ready-but-never-sent", "paste-kit-incomplete", "stale-work-sample",
+    # Additional checks: DOM evidence results / fill_claims_split, cover-slot none,
+    # resume-fails-gate, outbound-older-than-map, stale-after-purge, master_review_note.
+    check("DOM_EVIDENCE accepts form_blanks result and handover exit 0",
+          bool(DOM_EVIDENCE.search("form_blanks: blanks none, mismatched none; handover exit 0")))
+    check("DOM_EVIDENCE accepts read back from DOM",
+          bool(DOM_EVIDENCE.search("read back from the Review page DOM")))
+    check("DOM_EVIDENCE rejects bare tool name without result",
+          not DOM_EVIDENCE.search("We used form_blanks.js during review."))
+    check("_fill_unevidenced still flags bare paste kit with no reason",
+          _fill_unevidenced("Agent filled via chrome-devtools. Paste kit below."))
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td)
+        (tp / "pipeline").mkdir()
+        (tp / "pipeline" / "tracker.html").write_text(
+            'APPLICATIONS=[\n'
+            '  {co:"SentCo", role:"RN", status:"applied", folder:"applications/sent-rn"},\n'
+            '  {co:"OpenCo", role:"RN", status:"active", folder:"applications/open-rn"},\n'
+            '];\n', encoding="utf-8")
+        for slug in ("sent-rn", "open-rn", "none-slot", "unk-slot"):
+            dd = tp / "applications" / slug
+            (dd / "resume").mkdir(parents=True)
+            (dd / "resume" / "r.pdf").write_text("pdf", encoding="utf-8")
+        (tp / "applications" / "sent-rn" / "application.md").write_text("Agent filled in automation chrome.\n")
+        (tp / "applications" / "open-rn" / "application.md").write_text("Agent filled in automation chrome.\n")
+        (tp / "applications" / "none-slot" / "application.md").write_text("Cover slot: none\n")
+        (tp / "applications" / "unk-slot" / "application.md").write_text("Cover slot: unknown\n")
+        (tp / "applications" / "EXAMPLE-demo" / "resume").mkdir(parents=True)
+        (tp / "applications" / "EXAMPLE-demo" / "resume" / "r.pdf").write_text("pdf", encoding="utf-8")
+
+        saved_repo = REPO
+        REPO = tp
+        try:
+            open_, behind = fill_claims_split()
+            check("fill_claims_split puts sent dossier in behind, unsent in open_",
+                  open_ == ["open-rn"] and behind == ["sent-rn"])
+
+            import types
+            stub_fr = types.SimpleNamespace(
+                cover_slot=lambda d: "none" if d.name == "none-slot" else "unknown"
+            )
+            saved_fr = sys.modules.get("fill_ready")
+            sys.modules["fill_ready"] = stub_fr
+            try:
+                miss = {f.what.split(":")[0] for f in cover_missing()}
+            finally:
+                if saved_fr is None:
+                    sys.modules.pop("fill_ready", None)
+                else:
+                    sys.modules["fill_ready"] = saved_fr
+            check("cover-missing skips Cover slot: none and keeps unknown/missing",
+                  "none-slot" not in miss and "unk-slot" in miss and "open-rn" in miss)
+
+            # resume_fails_gate with a stub gate callback
+            class _StubFinding:
+                def __init__(self, probs):
+                    self.problems = probs
+
+                def is_fail(self):
+                    return bool(self.problems)
+
+            rfg = resume_fails_gate(gate=lambda ps: [_StubFinding(["missing employer"]) if "open-rn" in str(p) else None for p in ps])
+            check("resume-fails-gate emits HIGH for failing unsent PDF",
+                  len(rfg) == 1 and rfg[0].severity == "HIGH" and "open-rn" in rfg[0].what)
+            check("resume-fails-gate quiet when gate passes",
+                  resume_fails_gate(gate=lambda ps: [_StubFinding([]) for _ in ps]) == [])
+
+            # master_review_note (optional, non-blocking)
+            (tp / "resume").mkdir()
+            check("master_review_note quiet when no master resume.html", master_review_note() is None)
+            (tp / "resume" / "resume.html").write_text("<h1>Resume</h1>", encoding="utf-8")
+            check("master_review_note reports missing review file", "missing" in (master_review_note() or ""))
+            want_sha = hashlib.sha256((tp / "resume" / "resume.html").read_bytes()).hexdigest()
+            (tp / "resume" / "master-review.md").write_text(f"master sha256: {want_sha}\n", encoding="utf-8")
+            check("master_review_note quiet on matching sha256", master_review_note() is None)
+            (tp / "resume" / "master-review.md").write_text("notes only\n", encoding="utf-8")
+            check("master_review_note reports missing sha256 line", "no 'master sha256:'" in (master_review_note() or ""))
+            (tp / "resume" / "master-review.md").write_text("master sha256: " + ("0" * 64) + "\n", encoding="utf-8")
+            check("master_review_note reports stale sha256", "now " + want_sha[:12] in (master_review_note() or ""))
+
+            # outbound_older_than_map + stale_after_purge in a temp git repo
+            (tp / "knowledge-base").mkdir()
+            facts = tp / "knowledge-base" / "00-facts.md"
+            facts.write_text("# Facts\n- **F-ONE:** Old claim.\n\n## 9. Machine block\n```text\nAcme\n```\n", encoding="utf-8")
+            canon_f = tp / "scripts" / "canon.py"
+            canon_f.parent.mkdir(parents=True, exist_ok=True)
+            canon_f.write_text("RETIRED = []\n", encoding="utf-8")
+            od = tp / "applications" / "mapped-acct"
+            (od / "resume").mkdir(parents=True)
+            (od / "resume" / "r.pdf").write_text("old pdf bytes", encoding="utf-8")
+            (od / "application.md").write_text("Old answer.\n", encoding="utf-8")
+            (od / "README.md").write_text("# Mapped\n", encoding="utf-8")
+            (od / "jd-map.md").write_text("# Map\n", encoding="utf-8")
+            if sh(["git", "--version"])[0] == 0:
+                import time as _time
+                subprocess.run(["git", "init", "-q"], cwd=tp, check=True)
+                subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tp, check=True)
+                subprocess.run(["git", "config", "user.name", "t"], cwd=tp, check=True)
+                subprocess.run(["git", "add", "."], cwd=tp, check=True)
+                subprocess.run(["git", "commit", "-qm", "init"], cwd=tp, check=True)
+                init_fc = _fact_commit()
+                _time.sleep(1.1)
+                # non-fact edit to 00-facts.md does not move _fact_commit
+                facts.write_text("# Facts\nA prose note.\n- **F-ONE:** Old claim.\n\n## 9. Machine block\n```text\nAcme\n```\n", encoding="utf-8")
+                subprocess.run(["git", "add", FACTS_FILE], cwd=tp, check=True)
+                subprocess.run(["git", "commit", "-qm", "prose"], cwd=tp, check=True)
+                check("_fact_commit ignores non-fact prose edit", _fact_commit() == init_fc)
+                _time.sleep(1.1)
+                # comment-only edit on F- line does not move _fact_commit
+                facts.write_text("# Facts\nA prose note.\n- **F-ONE:** Old claim. <!-- canon:allow x -->\n\n## 9. Machine block\n```text\nAcme\n```\n", encoding="utf-8")
+                subprocess.run(["git", "add", FACTS_FILE], cwd=tp, check=True)
+                subprocess.run(["git", "commit", "-qm", "comment"], cwd=tp, check=True)
+                check("_fact_commit ignores comment-only edit on F- line", _fact_commit() == init_fc)
+                _time.sleep(1.1)
+                # real edit inside ## 9. Machine block triggers _fact_commit and stale_after_purge
+                facts.write_text("# Facts\nA prose note.\n- **F-ONE:** New claim.\n\n## 9. Machine block\n```text\nAcme Corp\n```\n", encoding="utf-8")
+                subprocess.run(["git", "add", FACTS_FILE], cwd=tp, check=True)
+                subprocess.run(["git", "commit", "-qm", "fact"], cwd=tp, check=True)
+                fc = _fact_commit(purge_only=True)
+                check("_fact_commit detects real fact and ## 9. machine-block edit", fc is not None)
+                sap = stale_after_purge()
+                check("stale-after-purge flags unsent PDFs predating fact change",
+                      any("mapped-acct" in f.what for f in sap) and not any("EXAMPLE-demo" in f.what for f in sap))
+                # matching RERENDER_STAMP clears mapped-acct
+                h16 = hashlib.sha256((od / "resume" / "r.pdf").read_bytes()).hexdigest()[:16]
+                (od / "README.md").write_text(
+                    f"# Mapped\nre-rendered byte-identical @{int(_time.time()) + 5} resume/r.pdf sha256:{h16}\n",
+                    encoding="utf-8",
+                )
+                check("stale-after-purge clears on matching byte-identical stamp",
+                      not any("mapped-acct" in f.what for f in stale_after_purge()))
+                # wrong hash stays flagged
+                (od / "README.md").write_text(
+                    f"# Mapped\nre-rendered byte-identical @{int(_time.time()) + 5} resume/r.pdf sha256:{'0' * 16}\n",
+                    encoding="utf-8",
+                )
+                check("stale-after-purge stays flagged on wrong stamp hash",
+                      any("mapped-acct" in f.what for f in stale_after_purge()))
+                # outbound-older-than-map flags application.md older than fact change
+                oom = outbound_older_than_map()
+                check("outbound-older-than-map flags file older than 00-facts change",
+                      any("mapped-acct" in f.what and "application.md" in f.what for f in oom))
+                check("outbound-older-than-map ignores referrals.md",
+                      not any("referrals.md" in f.what for f in oom))
+                # _canon_commit_misses_pdfs skips deck-scoped addition
+                canon_f.write_text(
+                    'RETIRED = [\n    {"id": "deck-only", "pattern": r"xyz", "scope": "deck/"},\n]\n',
+                    encoding="utf-8",
+                )
+                subprocess.run(["git", "add", CANON_FILE], cwd=tp, check=True)
+                subprocess.run(["git", "commit", "-qm", "deck rule"], cwd=tp, check=True)
+                rc_s, sha_s = sh(["git", "rev-parse", "--short", "HEAD"])
+                check("_canon_commit_misses_pdfs skips deck-scoped entry",
+                      rc_s == 0 and _canon_commit_misses_pdfs(sha_s.strip()))
+            else:
+                check("stale-after-purge / outbound-older-than-map git checks skipped (git absent)", True)
+        finally:
+            REPO = saved_repo
+
+    exercised = {"ready-but-never-sent", "stale-after-purge", "resume-fails-gate",
+                 "outbound-older-than-map", "paste-kit-incomplete", "stale-work-sample",
                  "status-contradiction", "live-site-drift",
                  "unpushed-commits", "fill-claimed-not-evidenced", "cover-missing",
                  "duplicate-application", "recruiter-availability-unsourced",
@@ -1519,12 +2103,12 @@ def selftest() -> int:
     check(f"every registered check is exercised (missing: {sorted(missing) or 'none'})", not missing)
 
     # No tracker, or a broken config.py: said plainly, exit 3, never CLEAN and never a traceback.
-    import subprocess
     def _run_copy(config_body: str | None, tracker: bool) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as td:
             scripts = Path(td) / "scripts"
             scripts.mkdir()
             shutil.copy(Path(__file__), scripts / "throughput.py")
+            shutil.copy(Path(__file__).with_name("records.py"), scripts / "records.py")
             if config_body is not None:
                 (scripts / "config.py").write_text(config_body, encoding="utf-8")
             if tracker:
@@ -1590,6 +2174,12 @@ def main(argv: list[str]) -> int:
     print("               were really filled; only a browser sees that (§14 DOM verification).")
     site_line = live_site_status()
     print(f"  {site_line}")
+    mr_note = master_review_note()
+    if mr_note:
+        print(f"  {mr_note}")
+    _open_fc, _behind_fc = fill_claims_split()
+    if _behind_fc:
+        print(f"  fill evidence: {len(_behind_fc)} already-sent dossier(s) left behind (not listed)")
     if not findings:
         tail = ("and the live site matches the repo." if site_line.startswith("live site: checked")
                 else "(the live site was not checked; see above).")

@@ -30,13 +30,14 @@ the environment. A key is never read from, or written to, any file in this repo.
 
 Run `python3 sources.py --selftest` for an offline check (synthetic fixtures, no network).
 """
-import json, os, re, sys, time, html, urllib.request, urllib.error, urllib.parse
+import functools, json, os, re, sys, time, html, urllib.request, urllib.error, urllib.parse
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from http_util import read_url, UA  # sibling module: gzip + retry on a cut-off read
+from http_util import read_url, UA, OutOfTime  # sibling module: gzip + retry on a cut-off read
+import comp  # sibling module: structured pay reader
 import config_files  # sibling module: reads the settings files, with plain errors
 
 HERE = Path(__file__).resolve().parent
@@ -44,32 +45,39 @@ CACHE_DIR = HERE / "cache"
 STATE_NAME = "sources-state.json"
 CONFIG_ENTRY = "sources-config"  # report entry for a problem in sources.yaml
 NOT_SOURCES = ("cache", CONFIG_ENTRY)  # report entries that are notes about this run, not job sources
+BLOCKED_HOSTS = ("linkedin.com", "lnkd.in", "licdn.com")
+HN_JOBS_LIST = "https://hacker-news.firebaseio.com/v0/jobstories.json"
+HN_JOBS_ITEM = "https://hacker-news.firebaseio.com/v0/item/{}.json"
+HN_ITEM_PAGE = "https://news.ycombinator.com/item?id={}"
+_HN_CO = re.compile(r"^(.*?)(?:\s+\(YC\b|\s+is\s+hiring\b)", re.I)
 
 # Display name and home page of each source, for attribution in the feed.
 LABELS = {
     "himalayas": "Himalayas", "jobicy": "Jobicy", "remotive": "Remotive", "remoteok": "Remote OK",
     "themuse": "The Muse", "weworkremotely": "We Work Remotely", "usajobs": "USAJOBS",
+    "hn_jobs": "HN Jobs",
 }
 HOMEPAGES = {
     "himalayas": "https://himalayas.app", "jobicy": "https://jobicy.com",
     "remotive": "https://remotive.com", "remoteok": "https://remoteok.com",
     "themuse": "https://www.themuse.com", "weworkremotely": "https://weworkremotely.com",
-    "usajobs": "https://www.usajobs.gov",
+    "usajobs": "https://www.usajobs.gov", "hn_jobs": "https://news.ycombinator.com/jobs",
 }
 # Minimum minutes between two fetches of a source. sources.yaml may raise these, never lower them.
 #   jobicy: "one automated pass per hour" (its feed docs).  remotive: "about 4 times a day".
 #   The rest state no number (or were not read); one fetch an hour is a polite default.
 FLOOR_MINUTES = {"himalayas": 60, "jobicy": 60, "remotive": 360, "remoteok": 60,
-                 "themuse": 60, "weworkremotely": 60, "usajobs": 60}
+                 "themuse": 60, "weworkremotely": 60, "usajobs": 60, "hn_jobs": 60}
 # Used when sources.yaml is missing or leaves a source out. Mirrors the shipped sources.yaml.
 DEFAULTS = {
-    "himalayas": {"enabled": True, "country": "US", "max_queries": 5},
-    "jobicy": {"enabled": True, "geo": "usa", "count": 50, "max_queries": 5},
+    "himalayas": {"enabled": True, "country": "US", "max_queries": 5, "max_pages": 5},
+    "jobicy": {"enabled": True, "geo": "usa", "count": 50, "max_queries": 5, "max_pages": 3},
     "remotive": {"enabled": True},
     "remoteok": {"enabled": True},
     "themuse": {"enabled": False, "pages": 2},
     "weworkremotely": {"enabled": False},
     "usajobs": {"enabled": True, "max_queries": 5},
+    "hn_jobs": {"enabled": False},
 }
 ORDER = list(LABELS)
 # Sources that list remote jobs only. With remote_ok: false nearly all their jobs fail the location
@@ -89,6 +97,7 @@ class Partial(list):
     def __init__(self, jobs=(), errors=()):
         super().__init__(jobs)
         self.errors = list(errors)
+        self.out_of_time = False  # True when the crawl's time limit cut the reading short
 
 
 # Shortest and longest search term each source accepts. Jobicy answers HTTP 400 outside 3 to 20.
@@ -97,10 +106,10 @@ MAX_QUERY_CHARS = {"jobicy": 20}
 
 
 # small helpers
-def http_get(url, headers=None, timeout=25, raw=False):
+def http_get(url, headers=None, timeout=25, raw=False, deadline=None):
     h = {"User-Agent": UA, "Accept": "application/json"}
     h.update(headers or {})
-    body = read_url(urllib.request.Request(url, headers=h), timeout)
+    body = read_url(urllib.request.Request(url, headers=h), timeout, deadline=deadline)
     return body if raw else json.loads(body)
 
 
@@ -135,12 +144,24 @@ def to_dt(v):
         return None
 
 
-def _job(source, company, title, location, url, posted_at, remote, description):
+def _blocked(url):
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in BLOCKED_HOSTS)
+
+
+def _epoch(v):
+    """Epoch SECONDS -> tz-aware UTC datetime, else None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        return None
+    return datetime.fromtimestamp(v, tz=timezone.utc)
+
+
+def _job(source, company, title, location, url, posted_at, remote, description, pay=None):
     # feeds send "Aisles &amp; Abroad": decode it once here, so the feed never shows "&amp;amp;"
     def text(v):
         return html.unescape(str(v or "")).strip()
     return dict(company=text(company), title=text(title), location=text(location), url=(url or "").strip(),
-                posted_at=posted_at, remote=remote, description=_clean(description), source=source)
+                posted_at=posted_at, remote=remote, description=_clean(description), source=source, pay=pay)
 
 
 def _fit(title, longest):
@@ -171,6 +192,7 @@ def _per_query(queries, sleep, run):
     """Run `run(query) -> [job]` for each query, a few seconds apart. One failed query keeps the
     others' jobs; only when no query succeeded is the last error raised. HTTP 429 stops at once."""
     out, errors, last, ok = [], [], None, 0
+    cut = False
     for i, t in enumerate(queries):
         if i:
             sleep(QUERY_GAP_SECONDS)
@@ -182,30 +204,62 @@ def _per_query(queries, sleep, run):
             errors.append(f"'{t}': HTTP {e.code}")
             if e.code == 429:
                 break
+        except OutOfTime as e:
+            last = e
+            errors.append(f"'{t}': the crawl's time limit was reached")
+            cut = True
+            break
         except Exception as e:
             last = e
             errors.append(f"'{t}': {type(e).__name__} {str(e)[:60]}")
     if last is not None and not ok:
         raise last
-    return Partial(out, errors) if errors else out
+    got = Partial(out, errors) if errors else out
+    if cut:
+        got.out_of_time = True
+    return got
 
 
 # one fetcher per source: (cfg, titles, get, sleep) -> [normalized job]
-def fetch_himalayas(cfg, titles, get, sleep):
-    """Himalayas search API (https://himalayas.app/api): `q` + `country`, 20 results a page."""
+def fetch_himalayas(cfg, titles, get, sleep, now=None):
+    """Himalayas search API (https://himalayas.app/api): `q` + `country`, paged 20 results a page."""
+    max_pages = max(1, int(cfg.get("max_pages") or 5))
+    cur_now = now or datetime.now(timezone.utc)
+
     def one(t):
-        q = {"q": t}
-        if cfg.get("country"):
-            q["country"] = cfg["country"]
-        d = get("https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode(q))
-        out = []
-        for j in (d.get("jobs") or []) if isinstance(d, dict) else []:
-            where = ", ".join(j.get("locationRestrictions") or [])
-            out.append(_job("himalayas", j.get("companyName"), j.get("title"),
-                            f"Remote ({where})" if where else "Remote",
-                            # Terms: use applicationLink unchanged.
-                            j.get("applicationLink") or j.get("guid"),
-                            to_dt(j.get("pubDate")), True, j.get("description") or j.get("excerpt")))
+        out, read = [], 0
+        for page in range(1, max_pages + 1):
+            if page > 1:
+                sleep(QUERY_GAP_SECONDS)
+            q = {"q": t, "page": page}
+            if cfg.get("country"):
+                q["country"] = cfg["country"]
+            d = get("https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode(q))
+            jobs = (d.get("jobs") or []) if isinstance(d, dict) else []
+            if not jobs:
+                break
+            read += len(jobs)
+            for j in jobs:
+                if not isinstance(j, dict):
+                    continue
+                link = (j.get("applicationLink") or j.get("guid") or "").strip()
+                if not link or _blocked(link):
+                    continue
+                exp = _epoch(j.get("expiryDate"))
+                if exp is not None and exp <= cur_now:
+                    continue
+                where = ", ".join(j.get("locationRestrictions") or [])
+                out.append(_job("himalayas", j.get("companyName"), j.get("title"),
+                                f"Remote ({where})" if where else "Remote",
+                                # Terms: use applicationLink unchanged.
+                                link, to_dt(j.get("pubDate")), True,
+                                j.get("description") or j.get("excerpt"),
+                                pay=comp.himalayas_pay(j)))
+            total = d.get("totalCount") if isinstance(d, dict) else None
+            if isinstance(total, int) and read >= total:
+                break
+            if not isinstance(total, int) and len(jobs) < 20:
+                break
         return out
     return _per_query(_queries(titles, cfg, "himalayas"), sleep, one)
 
@@ -213,18 +267,34 @@ def fetch_himalayas(cfg, titles, get, sleep):
 def fetch_jobicy(cfg, titles, get, sleep):
     """Jobicy remote-jobs API v2 (https://jobicy.com/jobs-rss-feed): `geo`, `tag`, `count`. A tag
     outside 3 to 20 characters gets HTTP 400, so _queries() shortens or leaves out such a title."""
+    max_pages = max(1, int(cfg.get("max_pages") or 3))
+
     def one(t):
-        q = {"count": int(cfg.get("count") or 50), "tag": t}
-        if cfg.get("geo"):
-            q["geo"] = cfg["geo"]
-        d = get("https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(q))
-        out = []
-        for j in (d.get("jobs") or []) if isinstance(d, dict) else []:
-            geo = j.get("jobGeo") or ""
-            out.append(_job("jobicy", j.get("companyName"), html.unescape(j.get("jobTitle") or ""),
-                            f"Remote ({geo})" if geo else "Remote",
-                            j.get("url"),  # Terms: keep the canonical Jobicy URL.
-                            to_dt(j.get("pubDate")), True, j.get("jobDescription") or j.get("jobExcerpt")))
+        out, cursor = [], None
+        for page in range(max_pages):
+            if page:
+                sleep(QUERY_GAP_SECONDS)
+            q = {"count": int(cfg.get("count") or 50), "tag": t}
+            if cfg.get("geo"):
+                q["geo"] = cfg["geo"]
+            if cursor:
+                q["cursor"] = cursor
+            d = get("https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(q))
+            for j in (d.get("jobs") or []) if isinstance(d, dict) else []:
+                if not isinstance(j, dict):
+                    continue
+                url = (j.get("url") or "").strip()
+                if _blocked(url):
+                    continue
+                geo = j.get("jobGeo") or ""
+                out.append(_job("jobicy", j.get("companyName"), html.unescape(j.get("jobTitle") or ""),
+                                f"Remote ({geo})" if geo else "Remote",
+                                url,  # Terms: keep the canonical Jobicy URL.
+                                to_dt(j.get("pubDate")), True, j.get("jobDescription") or j.get("jobExcerpt"),
+                                pay=comp.jobicy_pay(j)))
+            cursor = d.get("nextCursor") if isinstance(d, dict) else None
+            if not (isinstance(d, dict) and d.get("hasMore") and cursor):
+                break
         return out
     return _per_query(_queries(titles, cfg, "jobicy"), sleep, one)
 
@@ -244,9 +314,12 @@ def fetch_remotive(cfg, titles, get, sleep):
     d = get(url)
     out = []
     for j in (d.get("jobs") or []) if isinstance(d, dict) else []:
+        link = (j.get("url") or "").strip()
+        if _blocked(link):
+            continue
         where = j.get("candidate_required_location") or ""
         out.append(_job("remotive", j.get("company_name"), j.get("title"),
-                        f"Remote ({where})" if where else "Remote", j.get("url"),
+                        f"Remote ({where})" if where else "Remote", link,
                         to_dt(j.get("publication_date")), True, j.get("description")))
     return out
 
@@ -259,10 +332,13 @@ def fetch_remoteok(cfg, titles, get, sleep):
     for j in d if isinstance(d, list) else []:
         if not isinstance(j, dict) or not j.get("position"):
             continue
+        link = (j.get("url") or j.get("apply_url") or "").strip()
+        if _blocked(link):
+            continue
         where = j.get("location") or ""
         out.append(_job("remoteok", j.get("company"), j.get("position"),
                         f"Remote ({where})" if where else "Remote",
-                        j.get("url") or j.get("apply_url"),  # Terms: link back to Remote OK.
+                        link,  # Terms: link back to Remote OK.
                         to_dt(j.get("epoch") or j.get("date")), True, j.get("description")))
     return out
 
@@ -284,10 +360,12 @@ def fetch_themuse(cfg, titles, get, sleep):
         d = get("https://www.themuse.com/api/public/jobs?" + urllib.parse.urlencode(q))
         res = (d.get("results") or []) if isinstance(d, dict) else []
         for j in res:
+            link = ((j.get("refs") or {}).get("landing_page") or "").strip()
+            if _blocked(link):
+                continue
             locs = "; ".join(x.get("name", "") for x in (j.get("locations") or []) if isinstance(x, dict))
             out.append(_job("themuse", (j.get("company") or {}).get("name"), j.get("name"), locs,
-                            (j.get("refs") or {}).get("landing_page"),
-                            to_dt(j.get("publication_date")), "remote" in locs.lower() or None,
+                            link, to_dt(j.get("publication_date")), "remote" in locs.lower() or None,
                             j.get("contents")))
         if not res:
             break
@@ -301,13 +379,16 @@ def fetch_weworkremotely(cfg, titles, get, sleep):
     out = []
     root = ET.fromstring(text)
     for it in root.iter("item"):
+        link = (it.findtext("link") or "").strip()
+        if _blocked(link):
+            continue
         raw_title = (it.findtext("title") or "").strip()
         company, _, role = raw_title.partition(":")
         if not role:
             company, role = "", raw_title
         region = (it.findtext("region") or "").strip()
         out.append(_job("weworkremotely", company, role, f"Remote ({region})" if region else "Remote",
-                        it.findtext("link"), to_dt(it.findtext("pubDate")), True,
+                        link, to_dt(it.findtext("pubDate")), True,
                         it.findtext("description")))
     return out
 
@@ -330,17 +411,60 @@ def fetch_usajobs(cfg, titles, get, sleep):
         out = []
         for it in items:
             m = it.get("MatchedObjectDescriptor") or {}
+            link = (m.get("PositionURI") or "").strip()
+            if _blocked(link):
+                continue
             summary = ((m.get("UserArea") or {}).get("Details") or {}).get("JobSummary") or ""
             out.append(_job("usajobs", m.get("OrganizationName"), m.get("PositionTitle"),
-                            m.get("PositionLocationDisplay"), m.get("PositionURI"),
+                            m.get("PositionLocationDisplay"), link,
                             to_dt(m.get("PublicationStartDate")), None, summary))
         return out
     return _per_query(_queries(titles, cfg, "usajobs"), sleep, one)
 
 
+def _hn_company(title):
+    m = _HN_CO.match(title or "")
+    name = m.group(1).strip() if m else ""
+    return name if name and len(name) <= 60 and not re.search(r"[|:;]", name) else ""
+
+
+def fetch_hn_jobs(cfg, titles, get, sleep):
+    """Official Hacker News Firebase jobstories API (public, no key)."""
+    ids = get(HN_JOBS_LIST)
+    if not isinstance(ids, list):
+        raise ValueError("hn_jobs: jobstories did not return a list")
+    out, errors, cut = [], [], False
+    for n, i in enumerate(ids):
+        if not isinstance(i, int):
+            continue
+        try:
+            it = get(HN_JOBS_ITEM.format(i))
+        except OutOfTime:
+            errors.append(f"the crawl's time limit was reached with {len(ids) - n} stories unread")
+            cut = True
+            break
+        except Exception as e:
+            errors.append(f"item {i}: {type(e).__name__} {str(e)[:60]}")
+            continue
+        if not isinstance(it, dict) or it.get("deleted") or it.get("dead"):
+            continue
+        title = (it.get("title") or "").strip()
+        # every story is passed on: crawl.py applies your whole title rule, patterns included
+        url = (it.get("url") or "").strip()
+        if _blocked(url):
+            continue
+        out.append(_job("hn_jobs", _hn_company(title), title, "",
+                        url or HN_ITEM_PAGE.format(i), _epoch(it.get("time")), None,
+                        it.get("text") or ""))
+    got = Partial(out, errors) if errors else out
+    if cut:
+        got.out_of_time = True
+    return got
+
+
 FETCHERS = {"himalayas": fetch_himalayas, "jobicy": fetch_jobicy, "remotive": fetch_remotive,
             "remoteok": fetch_remoteok, "themuse": fetch_themuse,
-            "weworkremotely": fetch_weworkremotely, "usajobs": fetch_usajobs}
+            "weworkremotely": fetch_weworkremotely, "usajobs": fetch_usajobs, "hn_jobs": fetch_hn_jobs}
 
 
 # config, state, and the one entry point crawl.py calls
@@ -413,8 +537,10 @@ def _save_state(cache_dir, state):
         return False
 
 
-def collect(titles, cfg=None, cache_dir=CACHE_DIR, now=None, get=http_get, sleep=time.sleep):
-    """Run every enabled source once, politely. Returns (jobs, report). `report` has one entry per
+def collect(titles, cfg=None, cache_dir=CACHE_DIR, now=None, get=http_get, sleep=time.sleep,
+            deadline=None, clock=time.monotonic):
+    """Run every enabled source once, politely, and start none after `deadline` (a clock() value).
+    Returns (jobs, report). `report` has one entry per
     known source: {name, label, status: ran|cached|skipped|error, jobs, reason}, then one
     CONFIG_ENTRY entry per problem found in sources.yaml. Nothing raises."""
     problems = []
@@ -424,6 +550,11 @@ def collect(titles, cfg=None, cache_dir=CACHE_DIR, now=None, get=http_get, sleep
         problems += unusable
     now = now or datetime.now(timezone.utc)
     state = _load_state(cache_dir)
+    if deadline is not None:
+        wait = sleep
+        sleep = lambda s: wait(max(0, min(s, deadline - clock())))  # noqa: E731
+        if get is http_get:
+            get = functools.partial(http_get, deadline=deadline)
     titles_key = "|".join(sorted({str(t).strip().lower() for t in titles or []}))
     jobs, report = [], []
     for name in ORDER + [n for n in cfg if n not in ORDER]:
@@ -459,10 +590,16 @@ def collect(titles, cfg=None, cache_dir=CACHE_DIR, now=None, get=http_get, sleep
                 entry["reason"] += ("; those jobs were searched for your earlier titles, so jobs for your "
                                     f"current titles may be missing until then")
             continue
+        if deadline is not None and clock() >= deadline:
+            entry["reason"] = "the time limit was reached before this source; the next run reads it"
+            continue
         try:
-            got = fetcher(c, titles, get, sleep)
+            got = fetcher(c, titles, get, sleep, now=now) if name == "himalayas" else fetcher(c, titles, get, sleep)
         except SourceSkip as e:
             entry["reason"] = str(e)
+            continue
+        except OutOfTime:
+            entry["reason"] = "the time limit was reached while reading this source; the next run reads it"
             continue
         except urllib.error.HTTPError as e:
             entry.update(status="error", reason=f"HTTP {e.code}" + (" (rate limited)" if e.code == 429 else ""))
@@ -473,12 +610,16 @@ def collect(titles, cfg=None, cache_dir=CACHE_DIR, now=None, get=http_get, sleep
             state[name] = dict(st, last_attempt=now.isoformat(), last_error=entry["reason"])
             continue
         failed = list(getattr(got, "errors", []))
+        cut = getattr(got, "out_of_time", False)
         got = [j for j in got if j["title"] and j["url"]]
         jobs.extend(got)
-        state[name] = {"last_attempt": now.isoformat(), "last_success": now.isoformat(),
-                       "titles": titles_key, "jobs": [_ser(j) for j in got]}
+        if not cut:  # a list cut short is used now and read again next time, never cached as the whole
+            state[name] = {"last_attempt": now.isoformat(), "last_success": now.isoformat(),
+                           "titles": titles_key, "jobs": [_ser(j) for j in got]}
         entry.update(status="ran", jobs=len(got))
-        if failed:
+        if cut:
+            entry["reason"] = "cut short, the rest is read next run: " + "; ".join(failed)
+        elif failed:
             entry["reason"] = (f"{len(failed)} quer{'y' if len(failed) == 1 else 'ies'} failed and the "
                                f"rest were kept: " + "; ".join(failed))
     if not _save_state(cache_dir, state):

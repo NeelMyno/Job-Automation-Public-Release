@@ -495,11 +495,13 @@ def selftest():
             print(f"  FAIL {label}")
     # Hook entry points: exit codes, and an unreadable payload that smells of LinkedIn fails closed.
     import io
+    import shutil
     import contextlib
     with contextlib.redirect_stderr(io.StringIO()):
         global STATE_DIR
         saved_dir = STATE_DIR
-        STATE_DIR = Path(tempfile.mkdtemp(prefix="acct-guard-selftest-"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="acct-guard-selftest-"))
+        STATE_DIR = tmp_dir
         try:
             e1 = run_pre(json.dumps({"tool_name": "WebFetch", "tool_input": {"url": "https://linkedin.com/in/x"}})) == 2
             e2 = run_pre(json.dumps({"tool_name": "WebFetch", "tool_input": {"url": "https://jobs.lever.co/x"}})) == 0
@@ -507,6 +509,7 @@ def selftest():
             e4 = run_pre("{not json") == 0
         finally:
             STATE_DIR = saved_dir
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     for label, good in [("run_pre exits 2 on a LinkedIn fetch", e1), ("run_pre exits 0 on an ATS fetch", e2),
                         ("run_pre fails closed on an unreadable LinkedIn payload", e3),
                         ("run_pre passes an unreadable unrelated payload", e4)]:

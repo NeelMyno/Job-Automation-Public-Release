@@ -36,6 +36,34 @@ def first_match(terms, title):
     return next((it for it in terms if term_hits(it, title)), None)
 
 
+def match_with_regex(terms, regexes, title):
+    """The first matching term from `terms`, or 'regex' when any pattern in `regexes` matches `title`,
+    else None."""
+    hit = first_match(terms, title)
+    if hit is not None:
+        return hit
+    t = title or ""
+    for pat in regexes or ():
+        if pat and re.search(pat, t, re.I):
+            return "regex"
+    return None
+
+
+def is_blocked_generic(matched, title, F):
+    """True when `matched` is listed under `generic_titles` and `title` contains any whole word
+    from `generic_title_blockers`."""
+    if not matched or not F:
+        return False
+    generic = {str(x).strip().lower() for x in (F.get("generic_titles") or ()) if str(x).strip()}
+    if matched.strip().lower() not in generic:
+        return False
+    blockers = [str(x).strip().lower() for x in (F.get("generic_title_blockers") or ()) if str(x).strip()]
+    if not blockers:
+        return False
+    tl = (title or "").lower()
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(b) + r"(?![a-z0-9])", tl) for b in blockers)
+
+
 def _selftest():
     # a short term never matches inside a word
     for t in ("International Marketing Manager", "Internal Audit Lead", "Learning Coordinator", "Governance Analyst"):
@@ -51,6 +79,13 @@ def _selftest():
     assert not term_hits("", "Anything") and not term_hits("rn", "")
     assert first_match(["rn", "data analyst"], "International Data Analyst") == "data analyst"
     assert first_match(["rn"], "International Relations Lead") is None
+    assert match_with_regex(["registered nurse"], [r"^Staff Nurse\b"], "Staff Nurse II") == "regex"
+    assert match_with_regex(["registered nurse"], [r"^Staff Nurse\b"], "Registered Nurse") == "registered nurse"
+    assert match_with_regex(["registered nurse"], [], "Accountant") is None
+    gen = {"generic_titles": ["architect"], "generic_title_blockers": ["landscape"]}
+    assert is_blocked_generic("architect", "Landscape Architect", gen)
+    assert not is_blocked_generic("architect", "Solutions Architect", gen)
+    assert not is_blocked_generic("nurse", "Landscape Nurse", gen)
     print("titles.py selftest: OK")
     return 0
 

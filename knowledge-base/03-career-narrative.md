@@ -1,8 +1,9 @@
 <!--
-This file isn't one of the four required (★) files in INDEX.md, but skip it and every cover letter,
+This file isn't one of the three required (★) files in INDEX.md, but skip it and every cover letter,
 outreach note, and interview answer this engine writes will come out competent and generic instead of
-like you. It feeds the story and the raw material, not facts: the facts live in 04-experience-detail.md and
-07-master-resume.md. How the writing sounds is owned by knowledge-base/17-writing.md; this file is
+like you. It feeds the story and the raw material, not facts: the facts live in 00-facts.md (cite
+its F- IDs instead of restating dates, titles, or numbers). Optional story depth lives in
+04-experience-detail.md. How the writing sounds is owned by knowledge-base/17-writing.md; this file is
 the true story it draws on.
 Delete each comment block below as you fill in the section above it.
 -->
@@ -24,6 +25,9 @@ trying to get better at [specific real thing]."
 -->
 
 [Write your own here.]
+
+Internal exit reasons stay in private notes and never appear in outbound copy unless you put one in
+`knowledge-base/12-application-answers.md` §5.7.
 
 ## Core credo
 
@@ -69,6 +73,9 @@ myself as someone who [the real, slightly truer version of what you do]."
 
 [Write your own here.]
 
+Internal exit reasons stay in private notes and never appear in outbound copy unless you put one in
+`knowledge-base/12-application-answers.md` §5.7.
+
 ## Positioning wedge
 
 <!--
@@ -93,7 +100,7 @@ index into that reservoir instead of a second copy that quietly drifts out of sy
 
 ## Related
 
-- `knowledge-base/01-profile-and-identity.md`: the positioning identity this file's self-concept section deepens
+- `knowledge-base/00-facts.md`: the facts and identity context this file deepens (cite F- IDs; never duplicate facts here)
 - `knowledge-base/17-writing.md`: the one owner of how your writing sounds, including your voice samples
 - `knowledge-base/08-application-playbook.md`: the methodology that pulls this material into cover letters
 - `knowledge-base/15-interview-story-bank.md`: the full STAR-format stories this file only points to

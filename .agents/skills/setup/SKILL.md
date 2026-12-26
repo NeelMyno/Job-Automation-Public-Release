@@ -1,17 +1,14 @@
 ---
 name: setup
-description: First-run setup, led by the agent. Use when the operator has just cloned the repo, asks to set it up or get started, the knowledge base is still the empty template, scripts/doctor.py reports blockers, or the operator explicitly invokes $setup.
+description: Lead first-run setup or resume an incomplete setup. Use when the knowledge base is empty, the user asks to get started, or scripts/doctor.py reports setup blockers.
 ---
 
 # Setup
 
-Read [the canonical setup workflow](../../../.claude/commands/setup.md) completely before acting. It remains the single owner of the questions, the order, the walls, and the done bar. Treat the text following `$setup` as the workflow arguments.
+Read `.claude/commands/setup.md` in full and follow its steps in order. Use the text after the setup request as input. In Codex, read `.claude/rules/application-protocol.md` before working on the résumé, knowledge base or tracker.
 
-Codex mappings:
-
-- `/setup` references inside the canonical file mean this `$setup` skill in Codex, and `/wave` means `$wave`.
-- The browser tool is the `[mcp_servers.chrome-devtools]` table in `.codex/config.toml`. Codex reads that file only for a trusted project. If `python3 scripts/doctor.py --fill` reports the browser tool missing, or your own tool list has no browser tool even though doctor says OK, give the operator its printed Codex steps (trust the project, or `codex mcp add chrome-devtools -- npx -y chrome-devtools-mcp@1.10.1 --no-usage-statistics`) and confirm the server appears after the session restarts. Never use or attach to the operator's main browser profile.
-- Read the operator's résumé with your own file tools; use `$pdf` or `$documents` when the file is a PDF or Word document and plain reading fails.
-- Ask for approval before installing Python packages, exactly as the canonical file says.
-
-Do not run `$wave` or `$outreach` from inside this skill. End by offering `$wave`.
+1. Run the initial health check and inspect the three required files. Reuse answers already on record.
+2. Read the résumé with the available file tools. For a PDF or Word file, use a document reader when plain text extraction fails. Ask for pasted text only if the file remains unreadable.
+3. Follow the command's questions, file updates, discovery, confirmation and checks. Carry out each step yourself when the Workflow tool is unavailable. Ask for approval before installing Python packages.
+4. For the browser, check the `[mcp_servers.chrome-devtools]` entry in `.codex/config.toml` and the actual session tool list. Codex loads project configuration for a trusted project. If the tool is missing, give the Codex steps printed by `python3 scripts/doctor.py --fill`. After restart, confirm that the browser tool appears.
+5. Give the setup handover and offer `/wave`. Leave application and outreach sessions for the user's next request.

@@ -26,9 +26,9 @@ with one present it fills the form even if this script reports the configuration
 
 Unfilled-KB detection reuses the gates' own logic rather than inventing a new one:
   * KB-12 §3: `visa_gate.load_expected()` returns None until the block is truly filled.
-  * KB-07: `resume_gate._parse_canonical_facts()` on the canonical-facts block, with the same
-    "a value still wrapped in [brackets] is a template placeholder" rule visa_gate uses.
-  * KB-01 / KB-02: the same bracket-placeholder rule, applied to the fields an employer sees.
+  * KB-00: `resume_gate._parse_canonical_facts()` and `resume_gate.parse_employment()` on §9's
+    fenced blocks, with the same bracket-placeholder rule visa_gate uses, plus Name/Email/Location.
+  * KB-02: the same bracket-placeholder rule, applied to work-authorization status fields.
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import render_cover  # noqa: E402  (reused reader: name, email and city from 00-facts.md)
 import resume_gate  # noqa: E402  (reused parser: canonical-facts block)
 import visa_gate  # noqa: E402  (reused parser: work-authorization block)
 
@@ -259,7 +260,7 @@ def check_pymupdf(importable=_importable):
 
 
 def check_pdftotext(path=None, info=None):
-    """Optional, one install for both: the five-pass review (.claude/workflows/application-review.js)
+    """Optional, one install for both: the honesty review (.claude/workflows/application-review.js)
     tells reviewers to read the PDF with `pdftotext -layout`, and render_cover.py counts pages with
     `pdfinfo`. Without them the reviewers read the PDF another way and the page count is read from
     the PDF itself."""
@@ -268,7 +269,7 @@ def check_pdftotext(path=None, info=None):
     if where and info_where:
         return check("pdftotext", OK, f"pdftotext found at {where}, pdfinfo at {info_where}")
     missing = " and ".join(n for n, w in (("pdftotext", where), ("pdfinfo", info_where)) if not w)
-    return check("pdftotext", WARN, f"{missing} not installed (optional: the five-pass review reads "
+    return check("pdftotext", WARN, f"{missing} not installed (optional: the honesty review reads "
                  "the PDF with pdftotext, and render_cover.py counts pages with pdfinfo)",
                  "Install poppler: macOS `brew install poppler`, Ubuntu/Debian "
                  "`apt install poppler-utils`, Windows: see https://poppler.freedesktop.org.")
@@ -333,12 +334,11 @@ def check_browser_config(root: Path):
     return c
 
 
-# The four required knowledge-base files
+# The three required knowledge-base files
 
 KB = {
-    "01": "knowledge-base/01-profile-and-identity.md",
+    "00": "knowledge-base/00-facts.md",
     "02": "knowledge-base/02-work-authorization.md",
-    "07": "knowledge-base/07-master-resume.md",
     "12": "knowledge-base/12-application-answers.md",
 }
 
@@ -364,36 +364,51 @@ def _unfilled_fields(text: str, labels) -> list:
     return out
 
 
-def kb01_problems(text: str) -> list:
+def kb00_problems(text: str) -> list:
     text = _visible(text)
-    probs = [f"`{x}` not filled" for x in _unfilled_fields(text, ["Name", "Email", "Location"])]
-    if "[Write your own here.]" in text:
-        probs.append("`Who you are` still has the template line")
+    who = render_cover.read_profile(facts=text)  # the same reader the cover-letter header uses
+    probs = [f"`{fid}` {what} not filled" for fid, what, key in
+             (("F-NAME", "name", "name"), ("F-CONTACT", "email", "email"), ("F-LOCATION", "city and state", "city"))
+             if not who[key]]
+    emp_blocks = re.findall(r"(?ms)^[ \t]*```resume-employment[ \t]*\n(.*?)^[ \t]*```", text)
+    if not emp_blocks:
+        probs.append("no ```resume-employment``` block in §9")
+    else:
+        rows = resume_gate.parse_employment("```resume-employment\n" + emp_blocks[-1] + "\n```")
+        if not rows and not resume_gate.NO_EMPLOYMENT.search(emp_blocks[-1]):
+            probs.append("```resume-employment``` has no filled rows (employer | title | Mon YYYY - Mon YYYY); with no "
+                         "work history yet, put the one word `none` on its own line")
+    cf_blocks = re.findall(r"(?ms)^[ \t]*```canonical-facts[ \t]*\n(.*?)^[ \t]*```", text)
+    if not cf_blocks:
+        probs.append("no ```canonical-facts``` block in §9")
+    else:
+        facts = resume_gate._parse_canonical_facts("```canonical-facts\n" + cf_blocks[-1] + "\n```")
+        exact = dict(facts["exact"])
+        probs += [f"canonical-facts `exact: {k}` not filled" for k in ("email", "title")
+                  if not exact.get(k) or PLACEHOLDER.match(exact[k])]
     return probs
+
+
+def _old_kb07_filled(root: Path) -> bool:
+    """True when a legacy knowledge-base/07-master-resume.md exists with real user content."""
+    text = _read(root / "knowledge-base" / "07-master-resume.md")
+    if not isinstance(text, str):
+        return False
+    vis = _visible(text)
+    if resume_gate._parse_required_employment(vis):
+        return True
+    cf_blocks = re.findall(r"(?ms)^[ \t]*```canonical-facts[ \t]*\n(.*?)^[ \t]*```", vis)
+    if cf_blocks:
+        exact = dict(resume_gate._parse_canonical_facts("```canonical-facts\n" + cf_blocks[-1] + "\n```")["exact"])
+        if any(exact.get(k) and not PLACEHOLDER.match(exact[k]) for k in ("email", "title")):
+            return True
+    return False
 
 
 def kb02_problems(text: str) -> list:
     text = _visible(text)
     labs = ["My status", "Do I need an employer to sponsor a visa, ever, for this to work?"]
     return [f"`{x}` not filled" for x in _unfilled_fields(text, labs)]
-
-
-def kb07_problems(text: str) -> list:
-    text = _visible(text)
-    # Anchor on a fence that starts its own line and take the last one, then hand it to
-    # resume_gate's own parser.
-    blocks = re.findall(r"(?ms)^```canonical-facts\n(.*?)^```", text)
-    if not blocks:
-        return ["no ```canonical-facts``` block"]
-    facts = resume_gate._parse_canonical_facts("```canonical-facts\n" + blocks[-1] + "```")
-    exact = dict(facts["exact"])
-    probs = [f"canonical-facts `exact: {k}` not filled" for k in ("email", "title")
-             if not exact.get(k) or PLACEHOLDER.match(exact[k])]
-    if "[Your Full Name]" in text or "[Employer Name]" in text:
-        probs.append("the résumé body still has template lines ([Your Full Name] / [Employer Name])")
-    if "### WORK EXPERIENCE" not in text:
-        probs.append("missing the exact heading `### WORK EXPERIENCE` (resume_gate.py reads it)")
-    return probs
 
 
 def kb12_problems(root: Path) -> list:
@@ -425,13 +440,19 @@ def check_kb(root: Path):
         if isinstance(text, tuple):
             out.append(check(f"kb-{num}", WARN, f"could not read {rel} ({text[1]})", fill=True))
             continue
-        probs = {"01": lambda: kb01_problems(text), "02": lambda: kb02_problems(text),
-                 "07": lambda: kb07_problems(text), "12": lambda: kb12_problems(root)}[num]()
+        probs = {"00": lambda: kb00_problems(text), "02": lambda: kb02_problems(text),
+                 "12": lambda: kb12_problems(root)}[num]()
         if probs:
-            out.append(check(f"kb-{num}", BLOCK, f"{rel}: " + "; ".join(probs),
-                             "Run /setup and the agent fills it from your answers and your résumé "
-                             "(or edit the file by hand; its comments say what goes where).",
-                             fill=True))
+            fix = ("Run /setup and the agent fills it from your answers and your résumé "
+                   "(or edit the file by hand; its comments say what goes where).")
+            msg = f"{rel}: " + "; ".join(probs)
+            if num == "00" and _old_kb07_filled(root):
+                msg += (" (found a filled legacy knowledge-base/07-master-resume.md; "
+                        "those facts moved to knowledge-base/00-facts.md)")
+                fix = ("Your facts moved from 07-master-resume.md (and 01/05/06) to "
+                       "knowledge-base/00-facts.md. Ask the agent to move them over for you, "
+                       "or run /setup.")
+            out.append(check(f"kb-{num}", BLOCK, msg, fix, fill=True))
         else:
             out.append(check(f"kb-{num}", OK, f"{rel} filled", fill=True))
     return out
@@ -598,20 +619,23 @@ def render(checks, code, fill_only) -> str:
 
 # Selftest (synthetic temp dirs only)
 
-T01 = ("# Profile\n\n[Write your own here.]\n\n- **Name:** [Full legal name]\n"
-       "- **Email:** [address]\n- **Location:** [City, State]\n")
-F01 = ("# Profile\n\nI build billing systems at Acme.\n\n- **Name:** Jordan Rivera\n"
-       "- **Email:** jordan.rivera@example.com\n- **Location:** Springfield, IL\n")
+T00 = ("<!-- opens with the literal line ```canonical-facts and ```resume-employment -->\n"
+       "# Facts Sheet\n\n- **F-NAME** [Full name]\n- **F-CONTACT** Email [your email]; Phone [your phone]\n"
+       "- **F-LOCATION** [City, State]; relocation: [yes or no]\n\n## 9. Machine block\n\n"
+       "```resume-employment\n[Employer Name] | [Your Title] | [Mon YYYY] - Present\n```\n\n"
+       "```canonical-facts\nexact: email | [your real email]\nexact: title | [your real title]\n```\n")
+F00 = ("<!-- opens with the literal line ```canonical-facts and ```resume-employment -->\n"
+       "# Facts Sheet\n\n- **F-NAME** Jordan Rivera\n- **F-CONTACT** Email jordan.rivera@example.com; Phone 555-010-1234\n"
+       "- **F-LOCATION** Springfield, IL; relocation: yes\n\n## 9. Machine block\n\n"
+       "```resume-employment\nGlobex | Analyst | Jan 2022 - Present\n```\n\n"
+       "```canonical-facts\nexact: email | jordan.rivera@example.com\nexact: title | Analyst\n```\n")
 T02 = ("## Current status\n\n- **My status:** [Pick the one that's actually true, and be\n  specific]\n"
        "- **Do I need an employer to sponsor a visa, ever, for this to work?** [Yes / No]\n")
 F02 = ("## Current status\n\n- **My status:** Authorized to work in the US without restriction.\n"
        "- **Do I need an employer to sponsor a visa, ever, for this to work?** No.\n")
-T07 = ("<!-- opens with the literal line ```canonical-facts -->\n[Your Full Name]\n"
-       "```canonical-facts\nexact: email | [your real email]\nexact: title | [your real title]\n```\n\n"
-       "### WORK EXPERIENCE\n\n**[Employer Name], [Your Title]**\n")
-F07 = ("<!-- opens with the literal line ```canonical-facts -->\nJordan Rivera\n"
-       "```canonical-facts\nexact: email | jordan.rivera@example.com\nexact: title | Analyst\n```\n\n"
-       "### WORK EXPERIENCE\n\n**Globex, Analyst** (Jan 2022 - Present)\n")
+LEGACY_F07 = ("Jordan Rivera\n```canonical-facts\nexact: email | jordan.rivera@example.com\n"
+              "exact: title | Analyst\n```\n\n### WORK EXPERIENCE\n\n"
+              "**Globex, Analyst** (Jan 2022 - Present)\n")
 T12 = ("## 1. Identity\n\n| Field | Value |\n|---|---|\n| First name | [ ] |\n| Last name | [ ] |\n"
        "| Email | [ ] |\n\n## 3.\n\n```work-authorization\nauthorized-now: [YES/NO] | [why]\n"
        "sponsorship-to-begin: [YES/NO] | [why]\nsponsorship-now-or-future: [YES/NO] | [why]\n"
@@ -631,8 +655,8 @@ BOARDS_F = BOARDS_T + '  - {company: "Initech", ats: lever, slug: "initech"}\n'
 
 
 def _make(d: Path, filled: bool, mcp=True, codex=True):
-    files = {KB["01"]: F01 if filled else T01, KB["02"]: F02 if filled else T02,
-             KB["07"]: F07 if filled else T07, KB["12"]: F12 if filled else T12,
+    files = {KB["00"]: F00 if filled else T00, KB["02"]: F02 if filled else T02,
+             KB["12"]: F12 if filled else T12,
              "pipeline/job-crawler/filters.yaml": FILTERS_F if filled else FILTERS_T,
              "pipeline/job-crawler/boards.yaml": BOARDS_F if filled else BOARDS_T,
              "scripts/config.py": "OPERATOR_NAME = None\n",
@@ -680,41 +704,60 @@ def selftest() -> int:
         fresh = Path(td) / "fresh"
         _make(fresh, filled=False)
         checks, code = run(fresh, node="v22.12.0", npx=True, chrome="/c", importable=lambda m: True)
-        for n in ("kb-01", "kb-02", "kb-07", "kb-12", "filters"):
+        for n in ("kb-00", "kb-02", "kb-12", "filters"):
             t(f"fresh clone: {n} is a blocker", status(checks, n), BLOCK)
         t("fresh clone: boards is a warning, naming discover.py --sweep",
           (status(checks, "boards"), "discover.py --sweep" in
            next(c for c in checks if c["name"] == "boards")["fix"]), (WARN, True))
         t("fresh clone: browser tool configured", status(checks, "browser-tool"), OK)
         t("fresh clone exits 2", code, 2)
-        t("KB-07 template's header-comment fence is not mistaken for the real block",
-          any("exact: email" in p for p in kb07_problems(T07)), True)
+        t("KB-00 template's header-comment fence is not mistaken for the real block",
+          any("exact: email" in p for p in kb00_problems(T00)), True)
+        t("KB-00 canonical-facts fence with trailing spaces still parses",
+          kb00_problems(F00.replace("```canonical-facts\n", "```canonical-facts  \n")
+                        .replace("```resume-employment\n", "```resume-employment  \n")), [])
+
+        # Migration hint: filled legacy 07-master-resume.md + blank 00-facts.md tells the user
+        # in plain words that the facts moved and that the agent can move them.
+        mig = Path(td) / "migrate"
+        _make(mig, filled=False)
+        (mig / "knowledge-base" / "07-master-resume.md").write_text(LEGACY_F07, encoding="utf-8")
+        mchecks, _ = run(mig, node="v22.12.0", npx=True, chrome="/c", importable=lambda m: True)
+        kb00_c = next(c for c in mchecks if c["name"] == "kb-00")
+        t("legacy filled 07 with blank 00 says facts moved and agent can move them",
+          (kb00_c["status"], "moved" in kb00_c["message"], "agent" in kb00_c["fix"].lower()),
+          (BLOCK, True, True))
+        # A blank legacy 07 does not trigger the migration hint.
+        (mig / "knowledge-base" / "07-master-resume.md").write_text(
+            "### WORK EXPERIENCE\n**[Employer Name], [Your Title]**\n", encoding="utf-8")
+        mchecks2, _ = run(mig, node="v22.12.0", npx=True, chrome="/c", importable=lambda m: True)
+        t("blank legacy 07 does not trigger the migration hint",
+          "moved" in next(c for c in mchecks2 if c["name"] == "kb-00")["message"], False)
 
         # A filled file keeps the template's comments, and those comments keep the placeholders.
-        hint01 = "<!-- **Name:** [Full legal name] and [Write your own here.] -->\n"
-        hint02 = "<!-- **My status:** [Pick one] -->\n"
-        hint07 = ("<!--\n**[Employer Name]** ([Mon YYYY] - Present)\n[Your Full Name]\n"
+        hint00 = ("<!-- **F-NAME** [Full legal name]\n**[Employer Name]** ([Mon YYYY] - Present)\n"
+                  "```resume-employment\n[Employer] | [Title] | [Mon YYYY] - Present\n```\n"
                   "```canonical-facts\nexact: email | [your real email]\n```\n-->\n")
+        hint02 = "<!-- **My status:** [Pick one] -->\n"
         hint12 = "<!--\n| First name | [ ] |\n-->\n"
-        t("filled KB-01 keeping a placeholder comment passes", kb01_problems(hint01 + F01), [])
+        t("filled KB-00 keeping a placeholder comment passes", kb00_problems(hint00 + F00), [])
         t("filled KB-02 keeping a placeholder comment passes", kb02_problems(hint02 + F02), [])
-        t("filled KB-07 keeping a placeholder comment passes", kb07_problems(F07 + hint07), [])
         t("an unfilled file is not filled by a comment that looks filled",
-          len(kb01_problems("<!-- **Name:** Jordan Rivera\n**Email:** a@b.example\n**Location:** X -->\n" + T01)) >= 3, True)
+          len(kb00_problems("<!--\n- **F-NAME** Jordan Rivera\n- **F-CONTACT** Email a@b.example\n- **F-LOCATION** X\n-->\n" + T00)) >= 3, True)
         withc = Path(td) / "with-comments"
         _make(withc, filled=True)
-        for num, hint in (("01", hint01), ("02", hint02), ("07", hint07), ("12", hint12)):
+        for num, hint in (("00", hint00), ("02", hint02), ("12", hint12)):
             f = withc / KB[num]
             f.write_text(hint + f.read_text(encoding="utf-8"), encoding="utf-8")
         checks, code = run(withc, node="v22.12.0", npx=True, importable=lambda m: True, chrome="/c", pdftotext="/p")
         t("a filled clone whose KB files keep their comments reports every KB file OK",
-          [status(checks, f"kb-{n}") for n in ("01", "02", "07", "12")], [OK] * 4)
+          [status(checks, f"kb-{n}") for n in ("00", "02", "12")], [OK] * 3)
         t("that clone is not stopped by the template check", code in (0, 1), True)
 
         ready = Path(td) / "ready"
         _make(ready, filled=True)
         checks, code = run(ready, node="v22.12.0", npx=True, importable=lambda m: True, chrome="/c", pdftotext="/p")
-        for n in ("kb-01", "kb-02", "kb-07", "kb-12", "filters", "boards", "config", "browser-tool"):
+        for n in ("kb-00", "kb-02", "kb-12", "filters", "boards", "config", "browser-tool"):
             t(f"filled clone: {n} OK", status(checks, n), OK)
         t("filled clone exits 0 or 1 (weasyprint is warn-only)", code in (0, 1), True)
         _, code = run(ready, fill_only=True, node="v22.12.0", npx=True, chrome="/c", importable=lambda m: True)

@@ -19,12 +19,12 @@ own real situation, in plain prose, once you delete the example.]
 
 <!-- Replace with your own real list once you delete the example above. -->
 
-## Live target: Acme, Staff Engineer
+## Live target: Acme, Shift Supervisor
 
 **[EXAMPLE, delete this whole block once you have a real live target to track]**
 
-- **Role:** [Staff Engineer, Platform team, individual contributor, no direct reports.]
-- **Comp:** [Base / equity / bonus range as stated or estimated, and whether it's confirmed or a
+- **Role:** [Shift Supervisor, night warehouse team, eight direct reports.]
+- **Comp:** [Base / bonus / shift-differential range as stated or estimated, and whether it's confirmed or a
   guess.]
 - **Recruiter contact:** [Name and title, or "none yet, applied cold."]
 
@@ -38,7 +38,7 @@ own real situation, in plain prose, once you delete the example.]
 
 ### Diligence
 
-- [ ] Funding stage and runway checked. Worth knowing before an offer, not after.
+- [ ] Is the employer stable (funding, contracts, recent closures)? Worth knowing before an offer, not after.
 - [ ] Sponsorship / work-authorization posture checked against `02-work-authorization.md`'s hard
   filters.
 - [ ] New seat or backfill? A backfill is worth asking why the last person left.

@@ -41,7 +41,7 @@ It cannot read what an agent types into chat. It gates the FILE the chat is supp
 If an agent invents copy in chat that is not on disk, that is a grounding failure and
 `verify_claims.py`'s problem, not this one. It also does not judge whether the copy is any good;
 `verify_claims.py` owns length and evidence, and `knowledge-base/17-writing.md` (the one owner of
-voice) owns how it sounds, judged by a read-aloud and a fresh reviewer.
+voice) owns how it sounds.
 
 A person with NO parts drafted is research-stage and is skipped, deliberately: a roster of people to
 research later is not outreach material. A person with SOME parts is the failure this catches.
@@ -156,7 +156,7 @@ def person_blocks(text: str) -> list[tuple[str, str]]:
 
 # THE ACTION-POINT LADDER (CLAUDE.md §13.6), as a gate.
 # The doctrine: every message carries a genuine, direct ask, and, IF you keep a portfolio or
-# public page (set in knowledge-base/01 as "Portfolio / personal site"), a link to it, so the
+# public page (F-LINKS in knowledge-base/00-facts.md), a link to it, so the
 # recipient has something to look at. A link with no ask is a brochure. Many people (a nurse, an
 # electrician, a store manager) have no portfolio at all, so with none configured the link is
 # never required and only the ask is checked. An ask is a request the reader can act on ("Can you
@@ -194,20 +194,16 @@ ACTION_ASK = re.compile(
 
 
 def portfolio_url() -> str | None:
-    """The user's own portfolio/personal-site URL, read from knowledge-base/01. None if the line
-    is missing or still the template placeholder; the DM then needs no link at all, because a
-    link nobody configured cannot be required."""
+    """The user's own website address, from knowledge-base/00-facts.md (F-LINKS, or `exact: portfolio`).
+    None when there is none; the DM then needs no link at all, because a link nobody set up cannot be
+    required."""
     try:
-        t = (REPO / "knowledge-base" / "01-profile-and-identity.md").read_text()
-    except OSError:
+        text = (REPO / "knowledge-base" / "00-facts.md").read_text(encoding="utf-8")
+        import render_cover
+        url = render_cover.read_profile(facts=text)["site"].strip()
+    except (OSError, ImportError):
         return None
-    m = re.search(r"\*\*Portfolio / personal site:\*\*\s*(\S+)", t)
-    if not m:
-        return None
-    url = m.group(1).strip()
-    if url.startswith("[") or not re.search(r"[a-z0-9-]+\.[a-z]{2,}", url, re.I):
-        return None
-    return url
+    return url if re.search(r"[a-z0-9-]+\.[a-z]{2,}", url, re.I) else None
 
 
 def _bare(url: str) -> str:
@@ -230,7 +226,7 @@ def action_gaps(block: str, portfolio: str | None = "") -> list[str]:
     site = portfolio_url() if portfolio == "" else portfolio
     # A link is required only when you HAVE one configured; then it must be that one.
     if site and not re.search(re.escape(_bare(site)), body, re.I):
-        gaps.append(f"the action item (a link to {_bare(site)}, your portfolio in knowledge-base/01)")
+        gaps.append(f"the action item (a link to {_bare(site)}, your portfolio on the F-LINKS line of knowledge-base/00-facts.md)")
     if not ACTION_ASK.search(body):
         gaps.append("an explicit ask directed at THEM (a request they can act on, not a "
                     "closing line like \"Thanks for reading either way\")")
@@ -268,19 +264,31 @@ OPENING_REF = re.compile(
 # 2-letter ATS prefix like "WD-"/"JR-"): the {1,2} cap, anchored at a word START, makes a 3+ letter
 # prefix (an ADR-style reference, or ordinary hyphenated prose) un-matchable, and \d{4,10} (a 4-digit
 # minimum) keeps it off short hyphenated tokens that are not requisitions at all.
+# The start anchor is "no letter or digit before", not \b: Workday URLs join the title to the req with
+# "_" ("..._R-1000001"), and "_" is a word character so \b never fired there. A letter still
+# blocks the match, so "ADR-0053" stays un-matchable.
 JOB_ID = re.compile(
-    r"\b([A-Za-z]{1,2}-\d{4,10})\b"                                # e.g. a prefixed req like R-100234
-    r"|\b(R\d{4,6})\b"                                             # e.g. an R-prefixed req like R12345
-    r"|\b(\d{6,10})\b"                                              # e.g. Greenhouse, Lever, Workday
+    r"(?<![A-Za-z0-9])([A-Za-z]{1,2}-\d{4,10})\b"                  # e.g. a prefixed req like R-100234
+    r"|(?<![A-Za-z0-9])(R\d{4,6})\b"                               # e.g. an R-prefixed req like R12345
+    r"|\b(\d{6,10})\b"                                             # e.g. Greenhouse, Lever, Workday
     r"|\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"   # Ashby uuid
     r"|\b([0-9A-F]{10})\b",                                        # e.g. a Workable code like 1A2B3C4D5E
     re.I,
 )
 
+# Short 4-7 digit job IDs (such as Work at a Startup) count only when anchored inside a URL or
+# straight after "job", "job ID", "req", "role" or "Work at a Startup", so bare years and counts
+# never match.
+WAAS_ID = re.compile(
+    r"workatastartup\.com(?:/|%2F)\S*?(?:(?:[?&]|%3F|%26)(?:signup_)?job_id(?:=|%3D)|/?jobs/)(\d{4,7})\b"
+    r"|\b(?:work\s+at\s+a\s+startup|job|req|role)\b(?:\s+id\b)?\s*[:#]?\s*#?(\d{4,7})\b",
+    re.I,
+)
+
 
 def _ids_in(text: str) -> set:
-    """Every req identifier of any ATS shape, flattened out of JOB_ID's alternation groups."""
-    return {g for m in JOB_ID.finditer(text) for g in m.groups() if g}
+    """Every req identifier of any ATS shape, flattened out of JOB_ID and WAAS_ID groups."""
+    return {g for rx in (JOB_ID, WAAS_ID) for m in rx.finditer(text) for g in m.groups() if g}
 
 
 # An optional, manually-recorded allowlist of req IDs verified live but that this repo's OWN
@@ -307,7 +315,10 @@ def repo_verified_reqs() -> set:
         return set(MANUALLY_VERIFIED_REQS)
     out = set(MANUALLY_VERIFIED_REQS)
     for m in re.finditer(r'(?:apply|jd|link):"([^"]+)"', t):
-        out.update(_ids_in(m.group(1)))
+        got = _ids_in(m.group(1))
+        out.update(got)
+        # Also accept the bare digits of a prefixed req ("..._R-1000001" -> "1000001").
+        out.update(g.split("-", 1)[1] for g in got if re.fullmatch(r"[A-Za-z]{1,2}-\d{4,10}", g))
     out.update(re.findall(r"\b(R\d{4,6})\b", t))
     return out
 
@@ -763,7 +774,20 @@ def selftest() -> int:
     for text, want in (("point at req R-100234", {"R-100234"}),
                        ("a hyphenated req O-1000000002", {"O-1000000002"}),
                        ("an R-prefixed req R12345", {"R12345"}),
-                       ("Greenhouse job 1000000001", {"1000000001"})):
+                       ("https://acme.wd1.myworkdayjobs.com/Global/job/Boston/Shift-Lead_R-1000001", {"R-1000001"}),
+                       ("see ADR-0053", set()),
+                       ("Greenhouse job 1000000001", {"1000000001"}),
+                       ("https://www.workatastartup.com/application?signup_job_id=10001", {"10001"}),
+                       ("https://www.workatastartup.com/jobs/10002", {"10002"}),
+                       ("https://www.workatastartup.com/companies/acme/jobs/10002", {"10002"}),
+                       ("https://www.workatastartup.com/account/login?continue=%2Fapplication%3Fsignup_job_id%3D10003",
+                        {"10003"}),
+                       ("https://account.ycombinator.com/?continue=https%3A%2F%2Fwww.workatastartup.com"
+                        "%2Fapplication%3Fsignup_job_id%3D10003", {"10003"}),
+                       ("job 10001", {"10001"}),
+                       ("Work at a Startup job ID 10001", {"10001"}),
+                       ("10001 staff", set()),
+                       ("in 2026", set())):
         got_ids = _ids_in(text)
         ok = got_ids == want
         passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
@@ -818,6 +842,8 @@ def main(argv: list[str]) -> int:
     print("  NOT checked: whether the copy is good (knowledge-base/17-writing.md owns voice;"
           " verify_claims.py owns length and evidence),")
     print("               and what an agent types into chat; this gates the FILE the chat is read off.")
+    if missing and checked:
+        print(f"\n🔴 NOT CHECKED, these paths do not exist: {', '.join(missing)}", file=sys.stderr)
     if checked == 0:
         print("\n🔴 CHECKED NOTHING: this is a FAILURE, not a pass.", file=sys.stderr)
         if missing:
@@ -832,7 +858,7 @@ def main(argv: list[str]) -> int:
             print(f"  {line}")
     if not findings:
         print(f"\nCLEAN: every drafted person in {checked} file(s) carries every part that applies to them.")
-        return 0
+        return 2 if missing else 0
     print(f"\n{len(findings)} HALF-FINISHED HANDOVER(S):\n")
     for f in findings:
         print(f.render())

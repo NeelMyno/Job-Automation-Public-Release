@@ -15,7 +15,9 @@ An owed/awaited action is marked inline, inside the tracker fields that already 
 
   owner      = them | you           (who owes the next move -- the token's own two literal
                                       values, kept short and stable)
-  chase-date = YYYY-MM-DD | ?       (when to chase it / expect it; ? = undated, itself a flag)
+  chase-date = YYYY-MM-DD | YYYY-MM-DDTHH:MM | ?
+                                    (when to chase it / expect it; optional time in your configured
+                                    local zone is for an hour-window deadline; ? = undated)
   what       = free text, no ']'    (the concrete action)
 
 The token lives inside an APPLICATIONS row's `next:` field, or a NETWORK row's `fu:` field. It is
@@ -30,6 +32,9 @@ THE TEETH
   3. chase-date '?'  ->  UNDATED (give it a date so it can go overdue).
   4. Soft net: a live (interview/offer) row whose dossier has a `calls/` folder but no @OWED on
      its row  ->  REVIEW "a call is logged; its owed action is not tracked."
+  5. A dated `calls/` file on a row that is not dead, newer than every @OWED chase date on the row,
+     that carries a promise phrase ("I'll send", "expect to hear", "within 48 hours")
+     -> UNTRACKED PROMISE.
 
 Session-start prints a loud, un-ignorable block (see session_lines). Wiring this into your own
 harness's session-start hook is a separate step; this script only computes and prints.
@@ -54,19 +59,39 @@ except Exception:  # pragma: no cover
     config = None  # type: ignore[assignment]
 
 
+from records import OWED_ANY, OWED_RE, folder_of
+
+
+def _local_now() -> datetime:
+    """Now in your configured time zone (scripts/config.py TIMEZONE, via local_now()), else this
+    machine's local zone. A missing or broken config never breaks this script."""
+    try:
+        return config.local_now()  # type: ignore[union-attr]
+    except Exception:
+        return datetime.now().astimezone()
+
+
 def _today() -> date:
     """Today in your configured time zone (scripts/config.py TIMEZONE, via local_now()), else this
     machine's date. A missing or broken config never breaks this script."""
-    try:
-        return config.local_now().date()  # type: ignore[union-attr]
-    except Exception:
-        return date.today()
+    return _local_now().date()
+
 
 REPO = Path(__file__).resolve().parent.parent
 TRACKER = REPO / "pipeline" / "tracker.html"
 
-OWED_RE = re.compile(r"@OWED\[\s*(them|you)\s*\|\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|\?)\s*\|\s*([^\]]*?)\s*\]")
 LIVE_STATUSES = ("interview", "offer")  # an APPLICATIONS row that has a live owed next-step
+DEAD_STATUSES = ("rejected", "passed", "ghosted")
+CALL_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})-")
+_OP_NAME = getattr(config, "OPERATOR_NAME", None)
+_GET_BACK_WHO = (r"you|me|" + re.escape(_OP_NAME)) if isinstance(_OP_NAME, str) and _OP_NAME.strip() else r"you|me"
+PROMISE_RE = re.compile(
+    r"\b(?:I|we|he|she|they|(?-i:[A-Z][a-z]+))\s*(?:'ll|\s+will|\s+(?:is|are|am)?\s*(?:gonna|going to))\s+"
+    r"(?:\w+\s+){0,2}?(?:send|share|recommend|follow up|get back|reach out|loop|introduce|intro|connect|schedule|"
+    r"set up|forward|email|ping|tell|have)\b"
+    r"|\bexpect to hear\b|\bget back to (?:" + _GET_BACK_WHO + r")\b|\bwithin \d+ (?:hours|business days|days)\b",
+    re.I,
+)
 
 # A JD-embedded application_deadline is invisible to any tracker status/next sweep: a dossier can
 # be built end-to-end, never filled, with a real close date sitting unread inside its own JD file,
@@ -84,16 +109,31 @@ NOT_SUBMITTED = ("lead", "sponsor", "active")
 
 
 class Owed:
-    def __init__(self, co, owner, chase, what, field):
+    def __init__(self, co, owner, chase, what, field, at=None):
         self.co = co
         self.owner = owner          # "them" | "you" (the token's literal owner values)
         self.chase = chase          # date | None (None == undated '?')
         self.what = what
         self.field = field          # "next" | "fu"
+        self.at = at                # "HH:MM" in configured local zone | None
 
-    def state(self, today):
+    def due(self) -> str:
+        if not self.at:
+            return str(self.chase)
+        tz = _local_now().tzname() or ""
+        return f"{self.chase} {self.at} {tz}".strip()
+
+    def state(self, today, now=None):
         if self.chase is None:
             return "undated"
+        if self.at:
+            ref = now if now is not None else _local_now()
+            tz = ref.tzinfo
+            h, m = map(int, self.at.split(":"))
+            dl = datetime(self.chase.year, self.chase.month, self.chase.day, h, m, tzinfo=tz)
+            if ref > dl:
+                return "overdue"
+            return "due-soon" if (dl - ref) <= timedelta(days=2) else "scheduled"
         if self.chase < today:
             return "overdue"
         if (self.chase - today).days <= 2:
@@ -113,6 +153,7 @@ class Result:
         self.undated = []               # [Owed]
         self.review_calls = []          # co -- live row whose dossier has calls/ but no @OWED
         self.all_owed = []              # every Owed parsed (incl. network fu)
+        self.promises = []              # (co, call file, phrase) -- call promise newer than row's @OWEDs
 
     @property
     def critical(self):
@@ -151,27 +192,71 @@ def _objects(js: str):
 
 def _field(obj: str, name: str):
     m = re.search(name + r'\s*:\s*"((?:[^"\\]|\\.)*)"', obj)
-    return m.group(1) if m else ""
+    if not m:
+        return ""
+    raw = m.group(1)
+    if "\\" not in raw:
+        return raw
+    import json
+    try:
+        return json.loads('"' + raw + '"')
+    except ValueError:
+        return raw.replace('\\"', '"').replace("\\\\", "\\")
 
 
 def _parse_owed(co, text, field):
     out = []
-    for owner, chase, what in OWED_RE.findall(text or ""):
+    for owner, chase, at, what in OWED_RE.findall(text or ""):
         cd = None
         if chase != "?":
             try:
                 cd = datetime.strptime(chase, "%Y-%m-%d").date()
             except ValueError:
                 cd = None
-        out.append(Owed(co, owner, cd, what.strip(), field))
+        out.append(Owed(co, owner, cd, what.strip(), field, at or None))
     return out
 
 
-def build(html: str = None, today: date = None, check_calls: bool = True) -> Result:
+def call_promises(co, nxt, folder, root=None):
+    """(co, file, phrase) for each dated calls/ file newer than every @OWED (open or closed) chase date
+    on the row that carries a promise phrase. A row with no @OWED has every dated call scanned."""
+    base = root or REPO
+    rel = folder_of({"folder": folder})
+    d = base / rel / "calls" if rel else None
+    if not d or not d.is_dir():
+        return []
+    dates = []
+    for x in re.findall(r"\|\s*(\d{4}-\d{2}-\d{2})", " ".join(OWED_ANY.findall(nxt or ""))):
+        try:
+            dates.append(date.fromisoformat(x))
+        except ValueError:
+            pass  # 2030-02-30: records_check names the bad date
+    latest = max(dates) if dates else None
+    out = []
+    for f in sorted(d.iterdir()):
+        m = CALL_DATE.match(f.name)
+        if not m or f.suffix not in (".md", ".txt"):
+            continue
+        try:
+            when = date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        if latest and when <= latest:
+            continue
+        p = PROMISE_RE.search(f.read_text(encoding="utf-8", errors="replace"))
+        if p:
+            out.append((co, str(f.relative_to(base)), p.group(0)))
+    return out
+
+
+def build(html: str = None, today: date = None, check_calls: bool = True, now: datetime = None,
+          root: Path = None) -> Result:
+    base = root or REPO
+    tracker_path = base / "pipeline" / "tracker.html" if root else TRACKER
     if html is None:
-        html = TRACKER.read_text(errors="ignore") if TRACKER.exists() else ""
+        html = tracker_path.read_text(errors="ignore") if tracker_path.exists() else ""
     if today is None:
-        today = _today()
+        today = now.date() if now is not None else _today()
     r = Result()
 
     # APPLICATIONS array (its rows carry status + next:)
@@ -182,15 +267,18 @@ def build(html: str = None, today: date = None, check_calls: bool = True) -> Res
         co = _field(obj, "co")
         status = _field(obj, "status")
         nxt = _field(obj, "next")
+        folder = _field(obj, "folder")
         owed = _parse_owed(co, nxt, "next")
         r.all_owed.extend(owed)
+        if check_calls and status not in DEAD_STATUSES:
+            r.promises.extend(call_promises(co, nxt, folder, root=base))
         if status in LIVE_STATUSES:
             r.interviews.append((co, owed))
             if not owed:
                 r.missing_interviews.append(co)
                 if check_calls:
-                    folder = _field(obj, "folder")
-                    if folder and (REPO / folder / "calls").is_dir():
+                    rel = folder_of({"folder": folder})
+                    if rel and (base / rel / "calls").is_dir():
                         r.review_calls.append(co)
 
     # NETWORK array (fu: can also carry an @OWED -- e.g. a warm node awaiting a specific action)
@@ -203,7 +291,7 @@ def build(html: str = None, today: date = None, check_calls: bool = True) -> Res
         r.all_owed.extend(_parse_owed(nm_name, fu, "fu"))
 
     for o in r.all_owed:
-        st = o.state(today)
+        st = o.state(today, now)
         if st == "overdue":
             r.overdue.append(o)
         elif st == "due-soon":
@@ -246,7 +334,7 @@ def deadlines(html: str = None, today: date = None, window: int = DEADLINE_WINDO
         d = REPO / "applications" / folder
         if not d.is_dir():
             continue
-        for jd in sorted(d.glob("jd-*.md")):
+        for jd in sorted(p for p in d.glob("jd-*.md") if p.name != "jd-map.md"):
             try:
                 m = DEADLINE_RE.search(jd.read_text(errors="ignore"))
             except OSError:
@@ -264,14 +352,14 @@ def deadlines(html: str = None, today: date = None, window: int = DEADLINE_WINDO
     return out
 
 
-def session_lines(today: date = None) -> list:
+def session_lines(today: date = None, now: datetime = None) -> list:
     """The loud, un-ignorable block for the session-start readout. Interviews first -- a live
     interview's next step is, by design, the single most valuable line this script can print."""
     try:
-        r = build(today=today)
+        r = build(today=today, now=now)
     except Exception as e:  # noqa: BLE001 -- a bug here must never block a session from starting
         return [f"  ⚠ commitments unavailable ({type(e).__name__}: {e}) -- run scripts/commitments.py by hand."]
-    t = today or _today()
+    t = today or (now.date() if now is not None else _today())
     out = []
     if r.interviews:
         out.append("")
@@ -281,15 +369,15 @@ def session_lines(today: date = None) -> list:
                 out.append(f"     • {co} -- \U0001F534\U0001F534 NO TRACKED NEXT-STEP (a commitment may already be lost -- add @OWED[...] to its next:)")
                 continue
             for o in owed:
-                st = o.state(t)
+                st = o.state(t, now)
                 if st == "overdue":
-                    tag = f"\U0001F534 OVERDUE {o.days_over(t)}d"
+                    tag = f"\U0001F534 OVERDUE {o.days_over(t)}d" if not o.at else f"\U0001F534 OVERDUE (was due {o.due()})"
                 elif st == "due-soon":
-                    tag = f"⏰ due by {o.chase}"
+                    tag = f"⏰ due by {o.due()}"
                 elif st == "undated":
                     tag = "⚠ UNDATED (give it a chase date)"
                 else:
-                    tag = f"chase by {o.chase}"
+                    tag = f"chase by {o.due()}"
                 who = "THEY owe" if o.owner == "them" else "\U0001F7E2 YOU owe"
                 out.append(f"     • {co} -- {tag} · {who}: {o.what}")
     if r.missing_interviews:
@@ -301,6 +389,11 @@ def session_lines(today: date = None) -> list:
         head = "; ".join(f"{o.co}: {o.what} ({o.days_over(t)}d over)" for o in extra_over[:4])
         more = f" +{len(extra_over) - 4} more" if len(extra_over) > 4 else ""
         out.append(f"  ⏰ {len(extra_over)} OTHER owed item(s) OVERDUE: {head}{more}")
+    if r.promises:
+        head = "; ".join(f"{co} ({Path(f).name}: \"{p}\")" for co, f, p in r.promises[:4])
+        more = f" +{len(r.promises) - 4} more" if len(r.promises) > 4 else ""
+        out.append(f"  📞 {len(r.promises)} call(s) newer than the row's last @OWED carry a promise with no @OWED: "
+                   f"{head}{more} -- record it as @OWED[owner|date|what].")
     if r.review_calls:
         out.append(f"  ⚠ {len(r.review_calls)} live dossier(s) have a logged call but no tracked owed-action: "
                    f"{', '.join(r.review_calls)} -- mine the call for its commitment.")
@@ -430,6 +523,39 @@ def selftest() -> int:
         finally:
             REPO, TRACKER = _saved_repo, _saved_tracker
 
+    # (i) Timed @OWED[you|YYYY-MM-DDTHH:MM|what]
+    timed_html = ('var APPLICATIONS=[{co:"Oak Clinic", status:"interview", '
+                  'next:"@OWED[you|2030-05-01T17:00|submit portfolio packet]", '
+                  'folder:"applications/zzz-none"}];\nvar NETWORK=[];')
+    rt = build(timed_html, today=date(2030, 5, 1), check_calls=False, now=datetime(2030, 5, 1, 16, 20))
+    to = rt.all_owed[0]
+    c("timed @OWED parses at='17:00'", to.at, "17:00")
+    c("timed @OWED 40 min before is due-soon", to.state(date(2030, 5, 1), datetime(2030, 5, 1, 16, 20)), "due-soon")
+    c("timed @OWED past hour same day is overdue", to.state(date(2030, 5, 1), datetime(2030, 5, 1, 17, 5)), "overdue")
+    d_only = Owed("Oak Clinic", "you", date(2030, 5, 1), "send license", "next")
+    c("date-only @OWED on same day is NOT overdue", d_only.state(date(2030, 5, 1), datetime(2030, 5, 1, 23, 0)) != "overdue", True)
+
+    # (j) call_promises and PROMISE_RE
+    c("PROMISE_RE matches I'll send and within 48 hours",
+      bool(PROMISE_RE.search("I'll send the schedule tomorrow")) and bool(PROMISE_RE.search("expect a reply within 48 hours")),
+      True)
+    c("PROMISE_RE ignores portal receipt line", bool(PROMISE_RE.search("the portal will send a receipt")), False)
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        calls = tdp / "applications" / "sales-rep" / "calls"
+        calls.mkdir(parents=True)
+        (calls / "2030-05-05-hiring-call.md").write_text("Jordan said I'll send the offer details.\n")
+        (calls / "undated-notes.md").write_text("I'll send the packet.\n")
+        (calls / "2030-05-06-quiet-call.md").write_text("Discussed shift hours and parking.\n")
+        c("call_promises flags newer dated call with promise (bare folder)",
+          len(call_promises("SalesCo", "@OWED[them|2030-05-01|wait]", "sales-rep", root=tdp)), 1)
+        c("call_promises clears when @OWED dated after call",
+          call_promises("SalesCo", "@OWED[them|2030-05-06|wait]", "applications/sales-rep", root=tdp), [])
+        c("call_promises ignores a date that does not exist",
+          len(call_promises("SalesCo", "@OWED[them|2030-02-30|wait]", "sales-rep", root=tdp)), 1)
+        c("call_promises clears when @OWED-closed dated after call",
+          call_promises("SalesCo", "@OWED-closed[them|2030-05-06|done]", "applications/sales-rep", root=tdp), [])
+
     print("\nSELFTEST OK" if ok else "\nSELFTEST FAILED")
     return 0 if ok else 1
 
@@ -449,13 +575,15 @@ def main(argv: list) -> int:
     if lines:
         print("\n".join(l for l in lines if l.strip()))
     else:
-        print("No live interviews or owed items tracked.")
+        later = len(r.all_owed)
+        print(f"Nothing due now. {later} open item(s) with a later date." if later else "No live interviews or owed items tracked.")
     if r.critical:
         print(f"\n❌ CRITICAL: {len(r.missing_interviews)} live interview(s) with no tracked next-step: "
               f"{', '.join(r.missing_interviews)}")
         return 2
     print(f"\n✅ {len(r.interviews)} live interview(s) tracked · {len(r.overdue)} overdue · "
-          f"{len(r.due_soon)} due-soon · {len(r.undated)} undated")
+          f"{len(r.due_soon)} due-soon · {len(r.undated)} undated · "
+          f"{len(r.promises)} untracked call promise(s)")
     return 0
 
 

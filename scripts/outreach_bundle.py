@@ -13,10 +13,11 @@ What it does, in order:
      dossier whose application is at interview/offer or dead (a live process is your own thread, not
      a cold send) and any --hold slug. `--dossiers-file` overrides the derivation with an explicit list.
   2. PER-DOSSIER GATES, run this minute, never trusted from a report: `outreach_format` exit 0,
-     `verify_claims` with ZERO findings on referrals.md, and `voice_check` clean on every message that
-     would be handed over (hard facts, your never-say list, over-confidence phrases, dashes). A dossier
-     that fails is left OUT and listed under NOT READY with the reason. How the writing sounds is
-     knowledge-base/17-writing.md's read-aloud review, not a detector.
+     `verify_claims` with ZERO findings on referrals.md (and no crash or unreadable exit), and
+     `voice_check` clean on every message that would be handed over (hard facts, your never-say
+     list, over-confidence phrases, em-dashes). No voice-judge receipt is required: the writer
+     writes once and no style gate runs. A dossier that fails is left OUT and listed under NOT
+     READY with the reason. How the writing sounds is owned by knowledge-base/17-writing.md.
   3. WRITE two gitignored, disposable files (the source of truth stays each dossier's `referrals.md`,
      read VERBATIM): `pipeline/outreach-bundle-<date>.md` = connection notes ONLY, for people nobody
      has contacted yet, and `pipeline/outreach-bundle-dms-on-accept.md` = every DM still to send,
@@ -80,6 +81,7 @@ MD_LINK = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+)\s*\)")
 NOT_DRAFTED = re.compile(r"NOT[ -]DRAFTED|no messages? (?:yet|drafted)|research(?:-| )stage|deliberately not drafted|"
                          r"do not send|do-not-contact", re.I)
 FIRST_DEGREE = re.compile(r"\b1st°|\b1st[- ]degree\b|already connected", re.I)
+ADVISORY = {"em-dash", "too-neat mirror"}  # matches hooks.py advisory set and voice_check.DASH_CAT
 NOTE_MARK = re.compile(r"^\s*[-*>]?\s*\*{0,2}(?:#?\d+\s*[.):·-]?\s*)?(?:connection[ -]note|note)\b.*$", re.I | re.M)
 DM_MARK = re.compile(r"^\s*[-*>]?\s*\*{0,2}(?:#?\d+\s*[.):·-]?\s*)?(?:direct[ -]message|DM|message)\b.*$", re.I | re.M)
 _DM_WORDS = re.compile(r"\bdm\b|direct message|\binmail\b|\bemail\b", re.I)
@@ -128,17 +130,21 @@ def _person_key(heading: str) -> str:
     return re.sub(r"\s+", " ", h).strip().lower()
 
 
+def _sent_rows(ledger_text: str) -> list:
+    """The ledger's dated rows that record a real send. A message that could not be sent is not one."""
+    import records
+    return [r for r in records.ledger_rows(ledger_text)
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", r.when) and not records.NOT_SENT_RE.search(f"{r.ref} {r.state}")]
+
+
 def ledger_kinds(ledger_text: str) -> dict[str, dict[str, set[str]]]:
     """{dossier-slug: {recipient: {'note','dm'}}} from pipeline/sent-ledger.md rows whose message-ref
     names an applications/<slug>/ path. Ledger schema: date | recipient | company | channel | message-ref | ..."""
     out: dict[str, dict[str, set[str]]] = {}
-    for ln in ledger_text.splitlines():
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        if len(cells) < 5 or not re.match(r"\d{4}-\d\d-\d\d$", cells[0]):
-            continue
-        who = re.sub(r"\s+", " ", re.sub(r"\s*\(.*?\)\s*", " ", cells[1])).strip().lower()
-        for slug in re.findall(r"applications/([^/`\s]+)/", cells[4]):
-            out.setdefault(slug, {}).setdefault(who, set()).update(_sent_kinds_from_text(cells[3]))
+    for row in _sent_rows(ledger_text):
+        who = re.sub(r"\s+", " ", re.sub(r"\s*\(.*?\)\s*", " ", row.recipient)).strip().lower()
+        for slug in re.findall(r"applications/([^/`\s]+)/", row.ref):
+            out.setdefault(slug, {}).setdefault(who, set()).update(_sent_kinds_from_text(row.channel))
     return out
 
 
@@ -174,7 +180,7 @@ def _extract_body(block: str, start: re.Pattern, end: re.Pattern | None) -> str:
     return inline if len(inline) >= 15 else ""
 
 
-def sent_kinds(block: str, person: str, slug: str, ledger: dict) -> set[str]:
+def sent_kinds(block: str, person: str, slug: str, ledger: dict, others: frozenset = frozenset()) -> set[str]:
     """What already left for this person: the dated in-block SENT marker (only the sentence carrying it
     says which kind) and/or the sent-ledger."""
     kinds: set[str] = set()
@@ -187,7 +193,11 @@ def sent_kinds(block: str, person: str, slug: str, ledger: dict) -> set[str]:
         kinds |= _sent_kinds_from_text(line[:(m.end() - ls) + stop.start()] if stop else line)
     key = _person_key(person)
     for who, ks in ledger.get(slug, {}).items():
-        if len(key) >= 4 and (who == key or who.startswith(key + " ") or key.startswith(who + " ")):
+        short, long = sorted((who, key), key=len)
+        extra = long[len(short):].strip(" ,.")
+        if who != key and who in others:  # that ledger name is someone else drafted in this same dossier
+            continue
+        if who == key or (len(short) >= 3 and long.startswith(short + " ") and not re.fullmatch(r"jr|sr|i{2,3}|iv|v", extra)):
             kinds |= ks
     return kinds
 
@@ -196,10 +206,11 @@ def parse_people(text: str, slug: str, ledger: dict | None = None) -> list[dict]
     """Everyone in this referrals.md who still has something to send, copy VERBATIM."""
     ledger = ledger or {}
     people = []
+    drafted = frozenset(_person_key(raw) for raw, _ in person_blocks(text))
     for raw, block in person_blocks(text):
         if NOT_DRAFTED.search(block):
             continue
-        kinds = sent_kinds(block, raw, slug, ledger)
+        kinds = sent_kinds(block, raw, slug, ledger, drafted)
         note = _extract_body(block, NOTE_MARK, DM_MARK)
         dm = _extract_body(block, DM_MARK, None)
         connected = bool(FIRST_DEGREE.search(block))
@@ -216,7 +227,7 @@ def parse_people(text: str, slug: str, ledger: dict | None = None) -> list[dict]
         why = PROFILE.sub("", re.sub(r"·?\s*Profile:\s*", "", why)).strip(" ·()")
         prof, ask, inm = PROFILE.search(block), ASKSHAPE.search(block), INMAIL.search(block)
         people.append(dict(
-            name=name.strip(), why=why, profile=prof.group(0) if prof else "",
+            name=name.strip(), person=raw, why=why, profile=prof.group(0) if prof else "",
             no_linkedin=not prof and not connected and not note,
             other_profile=_recorded_profile(block) if not prof else "",
             note=note if to_note else "", dm=dm if to_dm else "",
@@ -237,25 +248,87 @@ def voice_problems(people: list[dict]) -> list[str]:
     return out
 
 
-def dossier_gates(slug: str) -> tuple[int, int]:
-    """(outreach_format exit code, verify_claims findings that sit on referrals.md), run now."""
+def verify_claims_result(code: int, out: str) -> tuple[int, str]:
+    """(findings on referrals.md, crash/unreadable error message).
+
+    Exit 0 = clean; exit 1 must print at least one [Rn] finding line, otherwise the run is
+    unreadable; any other exit or a Python traceback is a crash and never counts as zero findings.
+    """
+    refs = len(re.findall(r"^\s*\[R\w+\]\s+referrals\.md", out, re.M))
+    if "Traceback (most recent call last)" in out or code not in (0, 1):
+        return refs, f"verify_claims crashed (exit {code})"
+    if code == 1 and not re.search(r"^\s*\[R\w+\]\s+\S", out, re.M):
+        return refs, "verify_claims exit 1 with no finding lines (unreadable result)"
+    return refs, ""
+
+
+def dossier_gates(slug: str) -> tuple[int, int, str]:
+    """(outreach_format exit code, verify_claims findings on referrals.md, verify_claims error)."""
     ofx = subprocess.run([sys.executable, "scripts/outreach_format.py", f"applications/{slug}/referrals.md"],
                          cwd=REPO, capture_output=True, text=True)
     vc = subprocess.run([sys.executable, "scripts/verify_claims.py", f"applications/{slug}"],
                         cwd=REPO, capture_output=True, text=True)
-    return ofx.returncode, len(re.findall(r"^\s*\[R\d+\]\s+referrals\.md", vc.stdout, re.M))
+    return (ofx.returncode, *verify_claims_result(vc.returncode, vc.stdout + vc.stderr))
+
+
+_FACT: list = []
+
+
+def _git_changed_at(rel: str) -> int:
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%ct", "--", rel],
+                             cwd=REPO, capture_output=True, text=True, timeout=20).stdout.strip()
+        return int(out) if out.isdigit() else 0
+    except Exception:
+        return 0
+
+
+def _git_fact_commit() -> tuple[int, str] | tuple[()]:
+    fact_file = "knowledge-base/00-facts.md"
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%ct %h", "--", fact_file],
+                             cwd=REPO, capture_output=True, text=True, timeout=20).stdout.strip()
+        parts = out.split()
+        if len(parts) == 2 and parts[0].isdigit():
+            return (int(parts[0]), parts[1])
+    except Exception:
+        pass
+    return ()
+
+
+def drafts_stale(slug: str, changed_at=None, fact=None) -> str:
+    """Flag referrals.md older than jd-map.md or the latest facts commit."""
+    if changed_at is None or fact is None:
+        try:
+            import throughput
+            tp_changed = getattr(throughput, "_changed_at", None)
+            tp_fact = getattr(throughput, "_fact_commit", None)
+        except Exception:
+            tp_changed = tp_fact = None
+        changed_at = changed_at or tp_changed or _git_changed_at
+        if fact is None:
+            if not _FACT:
+                _FACT.append(tp_fact() if tp_fact else _git_fact_commit())
+            fact = _FACT[0]
+    drafted = changed_at(f"applications/{slug}/referrals.md")
+    if not drafted:
+        return ""
+    mapped = changed_at(f"applications/{slug}/jd-map.md")
+    why = [w for w, ok in (
+        ("jd-map.md", bool(mapped) and drafted < mapped),
+        (f"the facts change {fact[1]}" if fact else "", bool(fact) and drafted < fact[0]),
+    ) if ok]
+    return f"referrals.md is older than {' and '.join(why)}: re-derive the drafts (/outreach step 4)" if why else ""
 
 
 # scope (derived)
 def derive_scope(since: date, hold: set[str], ledger_text: str) -> tuple[list[str], list[str]]:
     import outreach_queue
-    q = outreach_queue.build()
+    q = outreach_queue.build(REPO)
     slugs = {str(d).rstrip("/").split("/")[-1] for _p, d in q.ready}
-    for ln in ledger_text.splitlines():  # a note that left on/after `since` still owes its DM
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        if len(cells) >= 5 and re.match(r"\d{4}-\d\d-\d\d$", cells[0]) and \
-                date.fromisoformat(cells[0]) >= since and _sent_kinds_from_text(cells[3]) == {"note"}:
-            slugs.update(re.findall(r"applications/([^/`\s]+)/", cells[4]))
+    for row in _sent_rows(ledger_text):  # a note that left on/after `since` still owes its DM
+        if row.day and row.day >= since and _sent_kinds_from_text(row.channel) == {"note"}:
+            slugs.update(re.findall(r"applications/([^/`\s]+)/", row.ref))
     held = set(hold)
     tracker = REPO / "pipeline" / "tracker.html"
     apps = outreach_queue.tracker_rows(tracker.read_text(errors="ignore"))[0] if tracker.exists() else []
@@ -268,7 +341,7 @@ def derive_scope(since: date, hold: set[str], ledger_text: str) -> tuple[list[st
                 held.add(s)
     live = sorted(s for s in slugs if s not in held and (REPO / "applications" / s / "referrals.md").exists())
     # An active thread is a judgment call, so it is surfaced, never auto-held.
-    for person, company, _since, days, _what, _rank in q.owed_reply:
+    for person, company, _since, days, _what, _rank in q.owed_now():
         key = re.sub(r"\s*\(.*", "", company).strip().lower()
         for s in live:
             if key and key == co_of.get(s, "").strip().lower():
@@ -402,11 +475,22 @@ def run(argv: list[str]) -> int:
     out_path = Path(opt("--out", str(REPO / "pipeline" / f"outreach-bundle-{today}.md")))
     dfile = opt("--dossiers-file")
     if dfile:
-        slugs = [ln.strip().rstrip("/").split("/")[-1] for ln in Path(dfile).read_text().splitlines() if ln.strip()]
+        lines = [ln.strip() for ln in Path(dfile).read_text().splitlines() if ln.strip()]
+        scratch = scratch_paths(lines)
+        if scratch:
+            print(f"REFUSED: {len(scratch)} path(s) sit under .claude/tmp/ (scratch copies are never sent): "
+                  f"{', '.join(scratch[:5])}")
+            return 2
+        slugs = [ln.rstrip("/").split("/")[-1] for ln in lines]
         held = sorted(set(slugs) & hold)
         slugs = [s for s in slugs if s not in hold]
     else:
-        slugs, held = derive_scope(since, hold, ledger_text)
+        import outreach_queue
+        try:
+            slugs, held = derive_scope(since, hold, ledger_text)
+        except outreach_queue.NoTracker as exc:
+            print(f"outreach_bundle: NOT CHECKED: {exc}")
+            return 3
     print(f"scope: {len(slugs)} dossiers (derived from the queue + notes sent since {since})"
           + (f" · held out: {', '.join(held)}" if held else ""))
 
@@ -420,12 +504,17 @@ def run(argv: list[str]) -> int:
         people = parse_people(text, slug, ledger)
         if not people:
             continue
-        ofx, refs = dossier_gates(slug)
+        ofx, refs, vcx = dossier_gates(slug)
         vp = voice_problems(people)
+        stale = drafts_stale(slug)
         if ofx != 0:
             not_ready.append((slug, f"outreach_format exit {ofx}: run it on the dossier for the exact lines"))
+        elif vcx:
+            not_ready.append((slug, vcx))
         elif refs:
             not_ready.append((slug, f"verify_claims: {refs} finding(s) on referrals.md"))
+        elif stale:
+            not_ready.append((slug, stale))
         elif vp:
             not_ready.append((slug, f"voice_check ({len(vp)}): {vp[0]}"))
         else:
@@ -455,6 +544,19 @@ def run(argv: list[str]) -> int:
 
 # A row in one of these states is not in the send scope: interviewing already, or no one left to ask.
 HELD_STATUSES = ("interview", "offer", "rejected", "passed", "withdrawn", "ghosted")
+
+
+def scratch_paths(lines: list[str]) -> list[str]:
+    """The lines that point inside .claude/tmp/: a scratch copy of a dossier is never sent."""
+    tmp = (REPO / ".claude" / "tmp").resolve()
+    bad = []
+    for ln in lines:
+        p = Path(ln)
+        p = (p if p.is_absolute() else REPO / p).resolve()
+        if p == tmp or tmp in p.parents:
+            bad.append(ln)
+    return bad
+
 
 
 def _config_guard_cases() -> list:
@@ -503,6 +605,11 @@ def selftest() -> int:
         config = _saved_cfg
     want("today comes from the configured zone (config.local_now), not the machine clock", _zone_ok)
     want("a ghosted company is held out of the send scope", "ghosted" in HELD_STATUSES)
+    want("a dossier path under .claude/tmp/ is refused, relative or absolute",
+         scratch_paths([".claude/tmp/trial/acme-nurse", str(REPO / ".claude/tmp/x")])
+         == [".claude/tmp/trial/acme-nurse", str(REPO / ".claude/tmp/x")])
+    want("a real dossier path, a bare folder name, and a path that climbs back out all pass",
+         scratch_paths(["applications/acme-nurse", "acme-nurse", ".claude/tmp/../../applications/acme-nurse"]) == [])
 
     doc = ("# Acme: Staff Engineer (req 4417) · referral pack\n\n## The messages\n\n"
            "### 1 · Pat Probe: Engineering Lead\n✅ SENT 2026-01-05 (connection note, by me). DM: send after accept.\n"
@@ -518,6 +625,10 @@ def selftest() -> int:
                           "| 2025-12-01 | Gone Person | Acme | connection note + DM | applications/acme-staff-engineer/referrals.md |\n")
     want("ledger: a note+DM row marks both kinds sent", ledger.get("acme-staff-engineer", {}).get("gone person") == {"note", "dm"})
     want("sent-kinds: 'connection note' alone is the note only", _sent_kinds_from_text("connection note (InMail NO)") == {"note"})
+    odd = ledger_kinds("| 2025-12-01 | Ana Ruiz | North \\| West | connection note | applications/nw-clerk/referrals.md | clean |\n"
+                       "| 2025-12-01 | Bo Lane | Acme | DM | applications/acme-cook/referrals.md | COULD NOT SEND |\n")
+    want("ledger: an escaped bar in a company name does not shift the columns", odd.get("nw-clerk") == {"ana ruiz": {"note"}})
+    want("ledger: a message that could not be sent stays in the bundle", "acme-cook" not in odd)
     people = parse_people(doc, "acme-staff-engineer", ledger)
     by = {p["name"]: p for p in people}
     want("a person whose NOTE left keeps only the DM, marked note_sent",
@@ -526,6 +637,10 @@ def selftest() -> int:
     want("a fenced note + DM parse verbatim, paragraphs kept", "Jordan Rivera" in by and "\n\nA fenced DM." in by["Jordan Rivera"]["dm"])
     want("the profile URL is lifted off the heading when it lives there", by["Jordan Rivera"]["profile"].endswith("/jordanrivera"))
     want("a person the ledger shows fully sent is dropped", "Gone Person" not in by)
+    _pair = {"acme": {"alex kim": {"note", "dm"}}}
+    want("a sent note to one person never hides another drafted person whose name starts the same",
+          sent_kinds("", "Alex Kim Park", "acme", _pair, frozenset({"alex kim", "alex kim park"})) == set()
+          and sent_kinds("", "Alex Kim Park", "acme", _pair) == {"note", "dm"})
     _small = parse_people("# Northwind: Hygienist · referral pack\n\n## The messages\n\n### 1 · Dana Reyes: Office Manager\nProfile: none found (searched the practice site)\n\n"
                           "**Direct message · Use InMail: NO**\n> Hi Dana, a short email.\n", "northwind-hygienist", {})
     want("no LinkedIn on record is carried on the person", bool(_small) and _small[0]["no_linkedin"])
@@ -550,6 +665,29 @@ def selftest() -> int:
          "Part 3: no LinkedIn" in _dms and "Your note already went out" not in _dms)
     want("a 1st-degree person gets the DM only, and InMail YES is carried",
          by["First Degree"]["note"] == "" and by["First Degree"]["connected"] and by["First Degree"]["inmail"] == "YES")
+    want("parse_people preserves raw heading under 'person'",
+         "Pat Probe" in by["Pat Probe"]["person"])
+    want("ADVISORY aligns with voice_check.DASH_CAT ('em-dash')", "em-dash" in ADVISORY)
+    want("verify_claims: a crash is refused, never read as zero findings",
+         verify_claims_result(2, "Traceback (most recent call last):\n  boom")[1] != ""
+         and verify_claims_result(1, "Traceback (most recent call last):\n")[1] != "")
+    want("verify_claims: exit 1 with no finding lines is refused",
+         verify_claims_result(1, "something odd\n")[1] != "")
+    want("verify_claims: exit 0 passes; a finding outside referrals.md counts 0 on referrals.md",
+         verify_claims_result(0, "PASS.\n") == (0, "")
+         and verify_claims_result(1, "  [R3] cover-letter.html: x\n") == (0, ""))
+    want("verify_claims: a finding on referrals.md is counted",
+         verify_claims_result(1, "  [R2] referrals.md: x\n") == (1, ""))
+    times = {"applications/a/jd-map.md": 200, "applications/a/referrals.md": 100,
+             "applications/b/jd-map.md": 100, "applications/b/referrals.md": 200,
+             "applications/c/referrals.md": 100}
+    want("drafts_stale: drafts older than jd-map.md are refused",
+         "jd-map.md" in drafts_stale("a", times.get, ()) and "/outreach step 4" in drafts_stale("a", times.get, ()))
+    want("drafts_stale: drafts newer than map or with no map pass",
+         drafts_stale("b", times.get, ()) == "" and drafts_stale("c", times.get, ()) == "")
+    want("drafts_stale: drafts older than latest facts commit are refused",
+         "facts change abc123" in drafts_stale("b", times.get, (300, "abc123"))
+         and drafts_stale("b", times.get, (150, "abc123")) == "")
     comp = [dict(slug="acme-staff-engineer", title="Acme: Staff Engineer (req 4417) · referral pack", people=people)]
     md = render(comp, "2026-01-10")
     dms = render_dms(comp, "2026-01-10", "pipeline/outreach-bundle-2026-01-10.md")

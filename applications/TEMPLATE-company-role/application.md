@@ -1,6 +1,6 @@
 # Application: Company · Role Title
 
-**Status: dossier built; form NOT filled, NOT submitted.**
+<!-- Status lives in README.md (one owner per dossier). -->
 
 ## Apply / Core facts
 
@@ -11,14 +11,27 @@
 - Location/remote policy: [ ]
 - Comp: [as stated, or "not stated"; never volunteer a number]
 
-## Form questions
+## Form fields (captured <YYYY-MM-DD>)
 
-<!-- Filled in once you've actually opened the form. Every field the form asks, fetched live, not
-assumed. Anything sensitive (especially work-authorization) quoted CHARACTER-FOR-CHARACTER.
-One field per line: `- <question as printed> (required; options: Yes, No)`. This list holds no
-answers; they go in the next section. -->
+<!-- Filled in once the form has actually been opened. Every field it asks, read live, numbered to
+match the form. Anything sensitive (especially work authorization) quoted CHARACTER-FOR-CHARACTER.
+One field per line: `1. <question as printed> (required; options: Yes, No; limit: 200 words)`. This
+list holds no answers. The cover slot says where a cover letter can go: `upload`, `attachment`,
+`text`, `none` or `unknown`, with the number of that field. -->
 
-- [ ]
+1. [ ]
+
+Cover slot: unknown
+
+## Draft answers
+
+<!-- One numbered item per free-text field, with the same number as the list above:
+`3. "<question as printed>" → <answer>`. -->
+
+### Sentence sources
+
+<!-- One line per sentence: its first six words or more, then the fact ID or stored source it comes
+from. -->
 
 ## Exact form answers (as filled, YYYY-MM-DD)
 
@@ -27,7 +40,7 @@ answers; they go in the next section. -->
 - [First/Last/Email/Phone as typed]
 - Resume: [exact filename] ([bytes])
 - Cover letter: [exact filename] ([bytes])
-- [Long free-text field]: ([char count]) [one-line paraphrase; full text lives in cover-note.md]
+- [Long free-text field]: ([char count]) [the exact text as filled; write "same as cover-note.md" only when it is identical]
 - [Work-history entry, if the form has them]: [title, employer, dates as the résumé prints them; description = that role's bullets]
 - 🔴 Work-authorization field(s), worded EXACTLY as the form printed them:
   - "[exact printed question]" → [Yes or No: the answer knowledge-base/12-application-answers.md §3

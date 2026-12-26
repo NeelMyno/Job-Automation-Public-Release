@@ -81,4 +81,4 @@ today.
   actually lead with once you're visible
 - `knowledge-base/15-interview-story-bank.md`: the stories that back up the work you're making
   visible
-- `CLAUDE.md` §5: the research behind ranking a referral above volume
+- `CLAUDE.md` §5: where a referral ranks against volume

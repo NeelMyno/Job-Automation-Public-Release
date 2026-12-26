@@ -1,92 +1,74 @@
 # Outreach handover format (LOCKED)
 
-**This is the format every outreach handover follows, without exception.** If you want it changed,
-update THIS file and follow the updated version from there on. Don't let the shape drift session
-to session.
-
-> **Two files, not one.** The send file carries connection notes ONLY, and only for people nobody has
-> contacted yet. The DMs live in `pipeline/outreach-bundle-dms-on-accept.md` and are handed over when
-> you report who accepted. A DM in the send file sends you to a profile whose request is still
-> pending, with nothing to do there. Rule owner: `.claude/rules/application-protocol.md` §13.6.
-
-## Why this format
-
-Most chat/DM tools collapse indented or blockquoted paragraphs on paste. Putting each message in
-its own fenced code block preserves the blank-line paragraph breaks, so you copy one block and
-paste a clean, well-paragraphed message. At any real volume that saves you from reformatting every
-message by hand.
+Use this layout for every outreach handover. `scripts/outreach_bundle.py` generates the two files. Change its `render()` and `render_dms()` layouts together with this file.
 
 ## Delivery
 
-- **Generate it: `python3 scripts/outreach_bundle.py`.** It derives the scope from the queue,
-  re-gates every dossier that minute, leaves out anything that has not passed (and lists why), and
-  writes TWO gitignored files: `pipeline/outreach-bundle-<date>.md` (connection notes only, nobody
-  already contacted; a 1st-degree contact gets the DM as the one message to send) and
-  `pipeline/outreach-bundle-dms-on-accept.md` (Part 1 = note already sent, waiting on accept; Part 2
-  = note not sent yet). Its `render()` and `render_dms()` ARE this layout; change them together with
-  this file.
-- **When the operator reports acceptances**, hand over those people's DMs in chat, read verbatim off
-  the DM file (or `referrals.md`), then log the sends. Never put a DM back into the send file. For a
-  one-off of a few people, a scratchpad `.md` in the same structure is fine. Either way, give the
-  operator the file's full path so it opens formatted with copyable code blocks.
-- It is a **disposable copy-paste sheet**, regenerated per batch, NOT a maintained record. The
-  source of truth is each dossier's `referrals.md`; copy is read **verbatim** off it (CLAUDE.md
-  §13.6). Never maintain a queue / send-sheet file (the SSOT law in `.claude/commands/outreach.md`).
+Run `python3 scripts/outreach_bundle.py` after the checks in `/outreach` stage 6. Give the user the full paths printed by the generator. Use the files written for the current batch.
 
-## Structure (mirror this exactly)
+- `pipeline/outreach-bundle-<date>.md` holds connection notes for people who have yet to receive one. An existing first-degree contact gets a direct message here.
+- `pipeline/outreach-bundle-dms-on-accept.md` holds direct messages for after acceptance. Its optional third part holds messages for people without a LinkedIn profile on record.
 
-**At the top of the file, a short "how to use" block:**
-- Note = free connection request. The DMs are NOT in this file: they are in the on-accept file,
-  handed over when the operator reports who accepted (the operator reports the channel, the agent
-  logs it).
-- InMail default (NO unless a block says YES) + the current InMail balance, if you track one.
-- Any link caveat (e.g. a domain redirect) if relevant.
+Each message has its own fenced code block. Copy the text inside the block to preserve the blank lines between paragraphs. The files are disposable copies of `referrals.md`. Record sends in the shared records through `/outreach` stage 8.
 
-**Then, grouped by company, one section per company:**
+## Structure
 
-    # <Company>: <Role>
-    **<Req / Job ID>** · <basket + pacing: big = all same-day; small = 3/company/day> · InMail: <default>
+### Send file
 
-**Then, per person under that company:**
+Start with `# Connection notes (<date>)`, the company and person counts, and short instructions for copying a note, reporting acceptances and logging sends. Include the InMail default and pacing. Give any credit balance or link caveat in the handover message.
 
-    ## N. <Full Name>  *(optional tag: send today / send tomorrow, for paced baskets)*
-    **Profile:** <linkedin url>
-    **Why:** <one true, grounded line: the specific reason this person>
-    (InMail-YES people only: · 🔴 **InMail: YES**, <one-line reason>)
+Use a company heading and a line with the job ID where available and the company's pacing. Number the people within each company. Put the profile, reason for contact and any `InMail: YES` marker above the message.
 
-    **Connection note:**
-    ```
-    <the connection note, under 300 chars, one paragraph>
-    ```
+````markdown
+---
 
-    (the DM is NOT here: it goes to the on-accept file, under the same name, as:)
-    **DM:**
-    ```
-    Hi <Name>,
+# <Company>: <Role>
+**<Req or job ID>** · <basket and pacing>
 
-    <paragraph 1: an observation about THEIR own work, first>
+## 1. <Full name>
+**Profile:** <recorded profile>
+**Why:** <specific reason for contact>
 
-    <paragraph 2: your matching real work; the give = the page that shows your work, if you keep one>
+**Connection note:**
+```
+<verbatim note>
+```
+````
 
-    <the ask, always present, reshaped (never dropped) for a decision-node>
+For a first-degree contact, put the first-degree instruction above `**Message:**` and use the direct message in the block. Give the reason for any InMail recommendation from the person's record.
 
-    <Your name>
-    ```
+### Direct message file
 
-**Two markers, recorded in the person's block in `referrals.md`:**
-- `Req: none on posting`: the posting has no req or job ID.
-- A `Profile:` line with any other profile or staff-page URL, or `Profile: none found (where you
-  looked)`: this person has no LinkedIn on record. They get no connection note and no InMail
-  verdict, and their block in the handover says "No LinkedIn on record" and how the message goes
-  instead (email, the employer's contact page). `outreach_format.py` prints these names.
+Start with `# DMs for after people accept (<date>)`, the counts for Parts 1 and 2 and the path to the send file. Use a divider before each part and these headings in order.
 
-Separate each person with a `---`, and each company block with `---` then `---`.
+1. `# Part 1: note already sent, waiting on accept`
+2. `# Part 2: not contacted yet (send the note first)`
+3. `# Part 3: no LinkedIn on record (send by email or phone, no connection step)` when applicable.
 
-**Bottom of the file:** a one-line "as you send, tell me and I log each" note.
+Within each part, use `## <Company>: <Role>` and `### <Full name>`. Include the profile, reason for contact and any applicable InMail marker. For Parts 1 and 2, show the note's send state above the direct message.
 
-## The rules that still bind (this file governs LAYOUT only)
+````markdown
+## <Company>: <Role>
 
-Copy is verbatim from `referrals.md`; the message doctrine (CLAUDE.md §13.6), the mandatory
-structure (recipient's-own-work observation first, the give, the explicit ask), the
-paragraphing, the req-ID rule, the card rule (§13.2), and the gates (`outreach_format.py` +
-`verify_claims.py`) all still apply.
+### <Full name>
+**Profile:** <recorded profile>
+**Why:** <specific reason for contact>
+
+*Your note already went out.*
+
+**DM:**
+```
+<verbatim message with paragraph breaks>
+```
+````
+
+For Part 2, use `*Note not sent yet (it is in the send file).*` For Part 3, use `**Message:**` and the available contact route. Give the user the matching direct message when they report acceptance. Read it word for word from the current file or `referrals.md`.
+
+## Two markers in referrals.md
+
+- `Req: none on posting` records an opening without a requisition or job ID.
+- `Profile: <other profile or staff-page URL>` or `Profile: none found (where you looked)` records a person with no LinkedIn on record. The handover names the gap and the available route. The person's block carries the message alone.
+
+## Checks at delivery
+
+Follow `.claude/rules/application-protocol.md` §13.6 for the message requirements and `/outreach` stages 6 and 7 for checks and delivery. Include the exact `NOT checked:` line, any unresolved user checks and the reasons for exclusions. Close with a request to report each send so the agent can log it.
